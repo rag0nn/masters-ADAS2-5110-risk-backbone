@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+.conda/
+
+# Data, checkpoints, and heavy outputs (keep sample_data/ tracked)
+data/
+checkpoints/
+results/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.mp4
+
+# Notebooks checkpoints
+.ipynb_checkpoints/
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/
+
+GEMINI.md
+HANDOVER.md

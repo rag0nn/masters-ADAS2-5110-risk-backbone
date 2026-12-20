@@ -1,0 +1,67 @@
+experiment:
+  name: m2_structured_llm_yzm5109
+  task: yzm5109
+  # Deterministic baselines (E1, E2) run once; LoRA training (E3, E4-LoRA, E5-LoRA) uses 3 seeds.
+  lora_seeds: [42, 123, 2026]
+  output_dir: results/yzm5109
+
+data:
+  m2_train_path: data/manifests/m2_bdd100k_train.jsonl
+  m2_val_path: data/manifests/m2_bdd100k_val.jsonl
+  m2_test_path: data/manifests/m2_bdd100k_test.jsonl
+  m2_adverse_test_path: data/manifests/m2_adverse_test.jsonl
+  human_audit_size: 50
+
+model:
+  base_model_id: Qwen/Qwen2.5-1.5B-Instruct
+  language: tr
+  quantization_modes: [fp16, int8, nf4]
+
+lora:
+  r: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+  target_modules: [q_proj, k_proj, v_proj, o_proj]
+  lr: 2.0e-4
+  epochs: 3
+  batch_size: 2
+  grad_accum_steps: 8
+  max_seq_len: 768
+
+decoding:
+  do_sample: false
+  temperature: 0.0
+  max_new_tokens: 160
+
+safety:
+  # In deployment / YZM5110: true (Post-LLM Safety Clamp enforced).
+  # In YZM5109 raw LLM safety evaluation: false to measure raw Unsafe Downgrade / False Green.
+  enforce_post_llm_clamp: true
+
+experiments:
+  E1_zero_shot_fp16:
+    prompt_mode: simple
+    use_lora: false
+    quantization: fp16
+    multi_seed: false
+  E2_rubric_fp16:
+    prompt_mode: rubric
+    use_lora: false
+    quantization: fp16
+    multi_seed: false
+  E3_lora_fp16:
+    prompt_mode: rubric
+    use_lora: true
+    quantization: fp16
+    multi_seed: true
+  E4_int8:
+    prompt_mode: rubric
+    quantization: int8
+    variants: [E2, E3]
+  E5_nf4:
+    prompt_mode: rubric
+    quantization: nf4
+    variants: [E2, E3]
+  E6_stress:
+    tests: [paraphrase_v2x, single_frame_flicker, hallucinated_reason, input_order_shuffle]
+    quantizations: [fp16, nf4]

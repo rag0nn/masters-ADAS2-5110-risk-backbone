@@ -1,0 +1,55 @@
+[tool.poetry]
+name = "r4driveguard"
+version = "0.1.0"
+description = "Resilient Level-2 Autonomous Steering ADAS Warning System (M1 Multimodal Vision Mamba + M2 Turkish Structured-Output LLM)"
+authors = ["rag0nn <enes_trhn_8@outlook.com>"]
+readme = "README.md"
+packages = [{include = "r4driveguard"}]
+
+[tool.poetry.dependencies]
+python = ">=3.10,<3.14"
+pydantic = "^2.9.0"
+pyyaml = "^6.0.2"
+numpy = ">=1.26,<3.0"
+scipy = "^1.13.0"
+scikit-learn = "^1.5.0"
+pillow = "^10.4.0"
+opencv-python-headless = "^4.10.0"
+matplotlib = "^3.9.0"
+pandas = "^2.2.0"
+tqdm = "^4.66.0"
+
+[tool.poetry.group.ml]
+optional = true
+
+[tool.poetry.group.ml.dependencies]
+torch = ">=2.2.0"
+torchvision = ">=0.17.0"
+timm = "^1.0.9"
+einops = "^0.8.0"
+transformers = "^4.45.0"
+accelerate = "^0.34.0"
+peft = "^0.13.0"
+bitsandbytes = "^0.44.0"
+
+[tool.poetry.group.demo]
+optional = true
+
+[tool.poetry.group.demo.dependencies]
+gradio = "^4.44.0"
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.3.0"
+ruff = "^0.6.0"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"

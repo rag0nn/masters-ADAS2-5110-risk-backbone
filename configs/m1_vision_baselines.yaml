@@ -1,0 +1,52 @@
+experiment:
+  name: m1_vision_baselines_yzm5120
+  task: yzm5120
+  seeds: [42, 123, 2026]
+  output_dir: results/yzm5120
+
+data:
+  manifest_dir: data/manifests
+  image_size: 224
+  num_workers: 4
+
+models:
+  - name: mambavision_t
+    family: vision_mamba
+    pretrained: true
+    d_state: 8
+    d_conv: 3
+  - name: resnet50
+    family: cnn
+    pretrained: true
+  - name: vit_small
+    family: vit
+    pretrained: true
+    timm_name: vit_small_patch16_224
+    dynamic_img_size: true
+
+training:
+  # Same fair budget across all 3 architectures (~22M-31M params); Colab only.
+  epochs: 20
+  batch_size: 32
+  optimizer: adamw
+  lr: 1.0e-4
+  weight_decay: 1.0e-2
+  scheduler: cosine
+  warmup_epochs: 2
+  use_class_weights: true
+
+evaluation:
+  corruptions:
+    - motion_blur
+    - fog
+    - low_light
+    - occlusion
+  severities: [1, 2, 3, 4, 5]
+  calibration:
+    temperature_scaling: true
+    ece_bins: 15
+    rejection_rates: [0.10, 0.20, 0.30]
+  resolution_scaling:
+    resolutions: [224, 384, 512]
+    warmup_iters: 10
+    measure_iters: 50
