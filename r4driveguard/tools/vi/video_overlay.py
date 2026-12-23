@@ -18,23 +18,33 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-# Direksiyon durumuna göre RGBA tema renkleri
-_STATE_COLORS: dict[str, tuple[int, int, int]] = {
-    "KEEP_ACTIVE": (21, 128, 61),         # Zümrüt yeşili
-    "CAUTION_HANDS_ON": (202, 138, 4),    # Kehribar sarısı
-    "DISENGAGE_TAKEOVER": (185, 28, 28),  # Koyu kırmızı
-}
+# Obsidian koyu tema zemin/kenarlık renkleri ve sıkı 3-renk (Yeşil / Sarı / Kırmızı) sinyal paleti
+_OBSIDIAN_PANEL_BG: tuple[int, int, int, int] = (30, 30, 30, 226)     # #1e1e1e
+_OBSIDIAN_CHIP_BG: tuple[int, int, int, int] = (43, 45, 49, 242)      # #2b2d31
+_OBSIDIAN_BORDER: tuple[int, int, int, int] = (156, 163, 175, 195)    # #9ca3af
+_TEXT_WHITE: tuple[int, int, int, int] = (255, 255, 255, 255)
+_TEXT_MUTED: tuple[int, int, int, int] = (161, 161, 170, 255)         # #a1a1aa
 
-_STATE_TITLES_TR: dict[str, str] = {
-    "KEEP_ACTIVE": "KEEP_ACTIVE — OTONOM DİREKSİYON AKTİF",
-    "CAUTION_HANDS_ON": "CAUTION_HANDS_ON — ELLER DİREKSİYONDA HAZIR OL",
-    "DISENGAGE_TAKEOVER": "DISENGAGE_TAKEOVER — KONTROLÜ DERHAL DEVRAL!",
+_SIG_GREEN: tuple[int, int, int] = (34, 197, 94)    # #22c55e (LOW / PASS / KEEP_ACTIVE / OK)
+_SIG_YELLOW: tuple[int, int, int] = (234, 179, 8)   # #eab308 (MEDIUM / CAUTION_HANDS_ON / UYARI)
+_SIG_RED: tuple[int, int, int] = (220, 38, 38)      # #dc2626 (HIGH / HARD_DISENGAGE / BOZUK)
+
+_STATE_COLORS: dict[str, tuple[int, int, int]] = {
+    "KEEP_ACTIVE": _SIG_GREEN,
+    "CAUTION_HANDS_ON": _SIG_YELLOW,
+    "DISENGAGE_TAKEOVER": _SIG_RED,
 }
 
 _RISK_COLORS: dict[str, tuple[int, int, int]] = {
-    "LOW": (34, 197, 94),
-    "MEDIUM": (234, 179, 8),
-    "HIGH": (239, 68, 68),
+    "LOW": _SIG_GREEN,
+    "MEDIUM": _SIG_YELLOW,
+    "HIGH": _SIG_RED,
+}
+
+_GATE_REASON_SHORT_TR: dict[str, str] = {
+    "camera_corrupted": "KAMERA BOZUK",
+    "high_visual_entropy": "YÜKSEK BELİRSİZLİK",
+    "high_risk_prob_exceeded": "YÜKSEK RİSK",
 }
 
 _CANDIDATE_FONTS_BOLD: tuple[str, ...] = (
@@ -96,233 +106,365 @@ def _wrap_text(text: str, max_chars: int, max_lines: int = 2) -> list[str]:
     return lines[:max_lines]
 
 
+def _draw_signal_pill(
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    h: int,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    sig_rgb: tuple[int, int, int] | None = None,
+    show_dot: bool = True,
+    scale: float = 1.0,
+) -> int:
+    """Obsidian koyu gri zeminde, renkli LED noktalı ve kenarlıklı sinyal rozeti çizer; genişliğini döndürür."""
+    pad_x = max(6, int(9 * scale))
+    dot_r = max(3, int(4 * scale))
+    dot_space = (dot_r * 2 + max(4, int(6 * scale))) if (show_dot and sig_rgb is not None) else 0
+
+    tb = draw.textbbox((0, 0), text, font=font)
+    tw = tb[2] - tb[0]
+    th = tb[3] - tb[1]
+    pill_w = pad_x * 2 + dot_space + tw
+
+    border_rgba = (*sig_rgb, 235) if sig_rgb is not None else _OBSIDIAN_BORDER
+    draw.rounded_rectangle(
+        [(x, y), (x + pill_w, y + h)],
+        radius=max(4, int(6 * scale)),
+        fill=_OBSIDIAN_CHIP_BG,
+        outline=border_rgba,
+        width=max(1, int(1.5 * scale)),
+    )
+
+    cur_x = x + pad_x
+    if show_dot and sig_rgb is not None:
+        cy = y + h // 2
+        draw.ellipse(
+            [(cur_x, cy - dot_r), (cur_x + 2 * dot_r, cy + dot_r)],
+            fill=(*sig_rgb, 255),
+        )
+        cur_x += dot_space
+
+    ty = y + (h - th) // 2 - tb[1]
+    draw.text((cur_x, ty), text, font=font, fill=_TEXT_WHITE)
+    return pill_w
+
+
 def render_adas_hud(frame_rgb: np.ndarray, record: dict[str, Any]) -> np.ndarray:
-    """Tek bir RGB video karesinin üzerine M1 + M2 Seviye-2 ADAS HUD katmanını çizer.
+    """Tek bir RGB video karesi üzerine Obsidian koyu tema 3-renk Seviye-2 ADAS sinyal panellerini çizer.
 
     Parametreler:
         frame_rgb: `(H, W, 3)` boyutlu `uint8` RGB görüntü dizisi.
         record: `video_runner` tarafından üretilen kare tahmin sözlüğü.
 
     Döndürür:
-        Üzerine yarı-saydam ADAS bilgi panelleri basılmış `(H, W, 3)` `uint8` RGB görüntü.
+        Üzerine kompakt ADAS sinyal panelleri basılmış `(H, W, 3)` `uint8` RGB görüntü.
     """
     h, w = frame_rgb.shape[:2]
-    scale = max(0.55, min(1.35, w / 1280.0))
+    scale = max(0.50, min(1.35, w / 1280.0))
 
     base_img = Image.fromarray(frame_rgb).convert("RGBA")
     overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
-    f_title = _load_font(int(20 * scale), bold=True)
-    f_alert = _load_font(int(17 * scale), bold=True)
-    f_body = _load_font(int(14 * scale), bold=False)
-    f_small_b = _load_font(int(13 * scale), bold=True)
-    f_small = _load_font(int(13 * scale), bold=False)
+    f_band = _load_font(int(13 * scale), bold=True)
+    f_card_hdr = _load_font(int(12 * scale), bold=True)
+    f_small_b = _load_font(int(12 * scale), bold=True)
+    f_small = _load_font(int(11.5 * scale), bold=False)
+    f_tiny_b = _load_font(int(11 * scale), bold=True)
 
     m1 = record["m1_output"]
     m2 = record["m2_output"]
     tel = record["telemetry"]
     ctx = record.get("sensor_context", {})
 
+    risk_cls = str(m1["risk_class"])
+    risk_rgb = _RISK_COLORS.get(risk_cls, _SIG_YELLOW)
+    gate_status = str(m1["m1_gate_status"])
+    gate_rgb = _SIG_RED if gate_status == "HARD_DISENGAGE" else _SIG_GREEN
     state = str(m2["steering_state"])
-    accent_rgb = _STATE_COLORS.get(state, (55, 65, 81))
-    state_title = _STATE_TITLES_TR.get(state, state)
+    state_rgb = _STATE_COLORS.get(state, _SIG_YELLOW)
 
-    pad = int(14 * scale)
-    top_h = int(116 * scale)
+    pad = max(8, int(14 * scale))
 
-    # 1. Üst Durum Bandı (M2 Direksiyon Kararı + Türkçe Sürücü Uyarısı)
+    # =========================================================================
+    # 1. Üst Kompakt Sinyal Bandı (Tek Satır: Refleks Kapısı · Risk · Durum)
+    # =========================================================================
+    top_h = max(26, int(46 * scale))
     draw.rounded_rectangle(
         [(pad, pad), (w - pad, pad + top_h)],
-        radius=int(10 * scale),
-        fill=(15, 23, 42, 212),
-        outline=(*accent_rgb, 240),
+        radius=max(6, int(10 * scale)),
+        fill=_OBSIDIAN_PANEL_BG,
+        outline=(*state_rgb, 235),
         width=max(2, int(2 * scale)),
     )
-    # Sol durum renk şeridi
-    draw.rounded_rectangle(
-        [(pad, pad), (pad + int(12 * scale), pad + top_h)],
-        radius=int(6 * scale),
-        fill=(*accent_rgb, 255),
-    )
 
-    x_text = pad + int(24 * scale)
-    y_cur = pad + int(10 * scale)
+    pill_h = max(18, int(28 * scale))
+    pill_y = pad + (top_h - pill_h) // 2
+    px = pad + max(8, int(12 * scale))
+    gap = max(5, int(8 * scale))
 
-    # Durum rozeti
-    draw.text((x_text, y_cur), state_title, font=f_title, fill=(255, 255, 255, 255))
+    px += _draw_signal_pill(
+        draw, px, pill_y, pill_h, f"REFLEKS: {gate_status}", f_band, sig_rgb=gate_rgb, scale=scale
+    ) + gap
+    px += _draw_signal_pill(
+        draw, px, pill_y, pill_h, f"RİSK: {risk_cls}", f_band, sig_rgb=risk_rgb, scale=scale
+    ) + gap
+    px += _draw_signal_pill(
+        draw, px, pill_y, pill_h, f"DURUM: {state}", f_band, sig_rgb=state_rgb, scale=scale
+    ) + gap
 
-    # Sağ üst kare / zaman / kaynak etiketi
+    reasons = [
+        _GATE_REASON_SHORT_TR.get(str(r), str(r).upper()) for r in m1.get("m1_gate_reasons", [])
+    ]
+    if reasons and gate_status == "HARD_DISENGAGE":
+        _draw_signal_pill(
+            draw,
+            px,
+            pill_y,
+            pill_h,
+            f"TETİK: {' + '.join(reasons[:2])}",
+            f_tiny_b,
+            sig_rgb=_SIG_RED,
+            show_dot=False,
+            scale=scale,
+        )
+
     frame_idx = int(record.get("frame_idx", 0))
     ts_sec = float(record.get("timestamp_sec", 0.0))
     stride = int(record.get("frame_stride", 1))
-    m2_src = str(record.get("m2_source", "policy"))
-    clamp_tag = " | CLAMP:HARD_LOCK" if m1["m1_gate_status"] == "HARD_DISENGAGE" else ""
-    meta_str = f"Kare #{frame_idx:04d} | t={ts_sec:05.2f}s | Adım:{stride}x | M2:{m2_src}{clamp_tag}"
-    meta_bbox = draw.textbbox((0, 0), meta_str, font=f_small_b)
-    meta_w = meta_bbox[2] - meta_bbox[0]
-    draw.text(
-        (max(x_text, w - pad - meta_w - int(14 * scale)), y_cur + int(3 * scale)),
-        meta_str,
-        font=f_small_b,
-        fill=(203, 213, 225, 255),
-    )
+    meta_str = f"Kare #{frame_idx:04d}  ·  t={ts_sec:05.1f}s  ·  Jump: {stride}x"
+    mb = draw.textbbox((0, 0), meta_str, font=f_small_b)
+    mw, mh = mb[2] - mb[0], mb[3] - mb[1]
+    mx = max(px, w - pad - mw - max(8, int(14 * scale)))
+    my = pad + (top_h - mh) // 2 - mb[1]
+    draw.text((mx, my), meta_str, font=f_small_b, fill=_TEXT_MUTED)
 
-    y_cur += int(30 * scale)
-    alert_text = _clean_hud_text(f"Uyarı: {m2['driver_alert']}")
-    draw.text((x_text, y_cur), alert_text, font=f_alert, fill=(254, 240, 138, 255))
-
-    y_cur += int(24 * scale)
-    max_chars = max(48, int((w - 2 * pad - 40 * scale) / max(7.2 * scale, 4.0)))
-    for line in _wrap_text(f"Gerekçe: {m2['reason']}", max_chars=max_chars, max_lines=2):
-        draw.text((x_text, y_cur), line, font=f_body, fill=(226, 232, 240, 245))
-        y_cur += int(18 * scale)
-
-    # 2. Sol Alt Panel: M1 Algı Olasılık Çubukları & Emniyet Kilidi
-    card_h = int(172 * scale)
-    left_w = int(520 * scale)
+    # =========================================================================
+    # 2. Sol Alt Köşe Kartı: Olasılık Barları + Ortam Çipleri + 3 Sinyal Rozeti
+    # =========================================================================
+    card_h = max(84, int(152 * scale))
+    left_w = max(240, int(496 * scale))
     y_bot0 = h - pad - card_h
     draw.rounded_rectangle(
         [(pad, y_bot0), (pad + left_w, h - pad)],
-        radius=int(10 * scale),
-        fill=(15, 23, 42, 208),
-        outline=(100, 116, 139, 190),
-        width=1,
+        radius=max(6, int(10 * scale)),
+        fill=_OBSIDIAN_PANEL_BG,
+        outline=_OBSIDIAN_BORDER,
+        width=max(1, int(1.5 * scale)),
     )
 
-    lx = pad + int(14 * scale)
-    ly = y_bot0 + int(10 * scale)
-    risk_cls = str(m1["risk_class"])
-    risk_col = _RISK_COLORS.get(risk_cls, (255, 255, 255))
-    gate_status = str(m1["m1_gate_status"])
-    gate_col = (239, 68, 68, 255) if gate_status == "HARD_DISENGAGE" else (34, 197, 94, 255)
+    lx = pad + max(8, int(13 * scale))
+    ly = y_bot0 + max(6, int(10 * scale))
 
+    # Üst satır: Ortam Sensörü Çipleri + Toplam Risk Skoru
+    chip_h = max(14, int(21 * scale))
+    cx_cur = lx
+    lbl_b = draw.textbbox((0, 0), "ORTAM:", font=f_tiny_b)
     draw.text(
-        (lx, ly),
-        f"M1 Algı Riski: {risk_cls} (skor={m1['risk_score']:.2f})",
-        font=f_small_b,
-        fill=(*risk_col, 255),
+        (cx_cur, ly + (chip_h - (lbl_b[3] - lbl_b[1])) // 2 - lbl_b[1]),
+        "ORTAM:",
+        font=f_tiny_b,
+        fill=_TEXT_MUTED,
     )
-    draw.text(
-        (lx + int(225 * scale), ly),
-        f"Kilit: {gate_status}",
-        font=f_small_b,
-        fill=gate_col,
-    )
-    ly += int(22 * scale)
+    cx_cur += (lbl_b[2] - lbl_b[0]) + max(5, int(7 * scale))
 
-    # Olasılık çubukları (LOW, MEDIUM, HIGH)
+    for s_key in ("weather", "timeofday", "scene"):
+        val = str(ctx.get(s_key, "MISSING"))
+        is_miss = val.upper() == "MISSING"
+        c_sig = _SIG_YELLOW if is_miss else None
+        cx_cur += _draw_signal_pill(
+            draw,
+            cx_cur,
+            ly,
+            chip_h,
+            val,
+            f_tiny_b,
+            sig_rgb=c_sig,
+            show_dot=is_miss,
+            scale=scale,
+        ) + max(4, int(5 * scale))
+
+    score_str = f"Skor: {float(m1['risk_score']):.2f}"
+    sb = draw.textbbox((0, 0), score_str, font=f_small_b)
+    draw.text(
+        (pad + left_w - (sb[2] - sb[0]) - max(8, int(13 * scale)), ly + int(2 * scale)),
+        score_str,
+        font=f_small_b,
+        fill=_TEXT_WHITE,
+    )
+    ly += chip_h + max(6, int(10 * scale))
+
+    # Orta satırlar: LOW / MED / HIGH olasılık çubukları
     probs = m1["risk_probs"]
-    bar_x0 = lx + int(64 * scale)
-    bar_max_w = int(265 * scale)
-    bar_h = max(8, int(11 * scale))
+    bar_x0 = lx + max(28, int(48 * scale))
+    bar_max_w = left_w - (bar_x0 - pad) - max(36, int(58 * scale))
+    bar_h = max(6, int(11 * scale))
     for cls_key, label_short in (("LOW", "LOW"), ("MEDIUM", "MED"), ("HIGH", "HIGH")):
         p_val = float(probs[cls_key])
         c_rgb = _RISK_COLORS[cls_key]
-        draw.text((lx, ly - int(1 * scale)), f"{label_short}:", font=f_small, fill=(203, 213, 225, 255))
+        draw.text((lx, ly - int(1 * scale)), label_short, font=f_tiny_b, fill=_TEXT_MUTED)
         draw.rounded_rectangle(
             [(bar_x0, ly), (bar_x0 + bar_max_w, ly + bar_h)],
-            radius=int(4 * scale),
-            fill=(51, 65, 85, 220),
+            radius=max(3, int(4 * scale)),
+            fill=_OBSIDIAN_CHIP_BG,
         )
-        fill_w = max(2, int(bar_max_w * min(1.0, max(0.0, p_val))))
+        fill_w = max(3, int(bar_max_w * min(1.0, max(0.0, p_val))))
         draw.rounded_rectangle(
             [(bar_x0, ly), (bar_x0 + fill_w, ly + bar_h)],
-            radius=int(4 * scale),
-            fill=(*c_rgb, 240),
+            radius=max(3, int(4 * scale)),
+            fill=(*c_rgb, 245),
         )
         if cls_key == "HIGH":
-            # P(HIGH) = 0.70 refleks kilit eşik çizgisi
             thr_x = bar_x0 + int(bar_max_w * 0.70)
             draw.line(
                 [(thr_x, ly - 2), (thr_x, ly + bar_h + 2)],
-                fill=(255, 255, 255, 240),
+                fill=_TEXT_WHITE,
                 width=max(1, int(2 * scale)),
             )
         draw.text(
-            (bar_x0 + bar_max_w + int(8 * scale), ly - int(2 * scale)),
+            (bar_x0 + bar_max_w + max(5, int(8 * scale)), ly - int(2 * scale)),
             f"{p_val:.2f}",
             font=f_small_b,
-            fill=(241, 245, 249, 255),
+            fill=_TEXT_WHITE,
         )
-        ly += int(18 * scale)
+        ly += max(11, int(19 * scale))
 
-    ly += int(4 * scale)
+    # Alt satır: 3 Teşhis Sinyali Rozeti (Sayısal Değerli)
+    ly += max(2, int(4 * scale))
+    diag_h = max(15, int(23 * scale))
+    dx = lx
+
     iq = m1["image_quality"]
-    qual_line = (
-        f"Entropi: {m1['visual_entropy']:.3f}/0.972 | "
-        f"Kamera: {iq['quality_flag']} (blur={iq['blur_score']:.0f}, parl={iq['mean_brightness']:.0f})"
-    )
-    draw.text((lx, ly), qual_line, font=f_small, fill=(203, 213, 225, 255))
+    cam_ok = str(iq.get("quality_flag", "OK")) == "OK"
+    cam_col = _SIG_GREEN if cam_ok else _SIG_RED
+    cam_lbl = "Kamera: OK" if cam_ok else "Kamera: BOZUK"
+    dx += _draw_signal_pill(draw, dx, ly, diag_h, cam_lbl, f_tiny_b, sig_rgb=cam_col, scale=scale) + max(4, int(6 * scale))
 
-    ly += int(18 * scale)
-    reasons_str = ",".join(m1["m1_gate_reasons"]) if m1["m1_gate_reasons"] else "yok"
-    sens_line = (
-        f"Sensör: {ctx.get('weather', '?')}/{ctx.get('timeofday', '?')}/{ctx.get('scene', '?')} | "
-        f"Çelişki: {m1['modality_conflict_score']:.2f} | Sebep: {reasons_str}"
-    )
-    draw.text((lx, ly), sens_line[:82], font=f_small, fill=(148, 163, 184, 255))
+    h_val = float(m1["visual_entropy"])
+    h_col = _SIG_RED if h_val > 0.972 else (_SIG_YELLOW if h_val > 0.80 else _SIG_GREEN)
+    dx += _draw_signal_pill(
+        draw, dx, ly, diag_h, f"Belirsizlik H:{h_val:.2f}", f_tiny_b, sig_rgb=h_col, scale=scale
+    ) + max(4, int(6 * scale))
 
-    # 3. Sağ Alt Panel: Gerçek 3-Kare Zamansal Anti-Flicker & Donanım Telemetrisi
-    right_w = int(410 * scale)
+    c_val = float(m1["modality_conflict_score"])
+    c_flag = bool(m1.get("modality_conflict_flag", False))
+    c_col = _SIG_YELLOW if (c_flag or c_val >= 0.45) else _SIG_GREEN
+    _draw_signal_pill(
+        draw, dx, ly, diag_h, f"Sensör Uyumu C:{c_val:.2f}", f_tiny_b, sig_rgb=c_col, scale=scale
+    )
+
+    # =========================================================================
+    # 3. Sağ Alt Köşe Kartı: 3-Kare Renkli Sinyal Kutuları + Flicker + Donanım
+    # =========================================================================
+    right_w = max(210, int(412 * scale))
     rx0 = w - pad - right_w
-    if rx0 > pad + left_w + int(10 * scale):
+    if rx0 > pad + left_w + max(6, int(10 * scale)):
         draw.rounded_rectangle(
             [(rx0, y_bot0), (w - pad, h - pad)],
-            radius=int(10 * scale),
-            fill=(15, 23, 42, 208),
-            outline=(100, 116, 139, 190),
-            width=1,
+            radius=max(6, int(10 * scale)),
+            fill=_OBSIDIAN_PANEL_BG,
+            outline=_OBSIDIAN_BORDER,
+            width=max(1, int(1.5 * scale)),
         )
-        rx = rx0 + int(14 * scale)
-        ry = y_bot0 + int(10 * scale)
+        rx = rx0 + max(8, int(13 * scale))
+        ry = y_bot0 + max(6, int(10 * scale))
 
+        # Başlık + Flicker Sinyal Rozeti
         flicker_on = bool(m1.get("flicker_flag", False))
-        flk_col = (250, 204, 21, 255) if flicker_on else (148, 163, 184, 255)
-        flk_txt = "EVET (Sönümlendi)" if flicker_on else "Hayır (Stabil)"
-        draw.text(
-            (rx, ry),
-            f"3-Kare Zamansal Geçmiş | Flicker: {flk_txt}",
-            font=f_small_b,
-            fill=flk_col,
+        r_delta = float(m1.get("risk_delta", 0.0))
+        flk_col = _SIG_YELLOW if flicker_on else _SIG_GREEN
+        flk_txt = f"Flicker Δ:{r_delta:+.2f}" if flicker_on else f"Stabil Δ:{r_delta:+.2f}"
+
+        draw.text((rx, ry + int(3 * scale)), "3-KARE ZAMANSAL AKIŞ", font=f_card_hdr, fill=_TEXT_MUTED)
+        flk_h = max(14, int(22 * scale))
+        # Sağ hizalı flicker rozeti
+        tb_flk = draw.textbbox((0, 0), flk_txt, font=f_tiny_b)
+        est_w = (tb_flk[2] - tb_flk[0]) + max(24, int(34 * scale))
+        _draw_signal_pill(
+            draw,
+            w - pad - max(8, int(13 * scale)) - est_w,
+            ry,
+            flk_h,
+            flk_txt,
+            f_tiny_b,
+            sig_rgb=flk_col,
+            scale=scale,
         )
-        ry += int(24 * scale)
+        ry += flk_h + max(6, int(10 * scale))
 
-        tw = m1.get("temporal_window", [])
-        win_str = " -> ".join(
-            f"{item['step']}:{item['risk_class']}({item['risk_score']:.2f})" for item in tw
-        ) or "Geçmiş toplanıyor..."
-        draw.text((rx, ry), win_str, font=f_small, fill=(226, 232, 240, 255))
-        ry += int(20 * scale)
+        # 3-Kare Renkli Sinyal Kutuları (t-2 -> t-1 -> t)
+        tw_list = m1.get("temporal_window", [])
+        step_map: dict[str, dict[str, Any]] = {str(item["step"]): item for item in tw_list}
+        # Eğer yalnız 1 veya 2 kare geçmiş varsa sağdan (t'den) hizala
+        box_gap = max(12, int(22 * scale))
+        avail_w = right_w - 2 * max(8, int(13 * scale))
+        box_w = (avail_w - 2 * box_gap) // 3
+        box_h = max(32, int(58 * scale))
 
-        draw.text(
-            (rx, ry),
-            f"Risk Değişimi (ΔRisk): {m1.get('risk_delta', 0.0):+.3f} (eşik: +0.350)",
-            font=f_small,
-            fill=(203, 213, 225, 255),
-        )
-        ry += int(22 * scale)
+        for idx_s, step_name in enumerate(("t-2", "t-1", "t")):
+            bx0 = rx + idx_s * (box_w + box_gap)
+            item = step_map.get(step_name)
+            if item is not None:
+                s_cls = str(item["risk_class"])
+                s_short = "MED" if s_cls == "MEDIUM" else s_cls
+                s_col = _RISK_COLORS.get(s_cls, _SIG_YELLOW)
+                s_score = f"{float(item['risk_score']):.2f}"
+                b_outline = (*s_col, 240)
+            else:
+                s_short = "—"
+                s_col = None
+                s_score = "—"
+                b_outline = _OBSIDIAN_BORDER
 
+            draw.rounded_rectangle(
+                [(bx0, ry), (bx0 + box_w, ry + box_h)],
+                radius=max(5, int(8 * scale)),
+                fill=_OBSIDIAN_CHIP_BG,
+                outline=b_outline,
+                width=max(1, int(2 * scale)),
+            )
+
+            # Üst satır: t-k ve LED nokta + sınıf
+            top_lbl = f"{step_name} · {s_short}"
+            tl_b = draw.textbbox((0, 0), top_lbl, font=f_tiny_b)
+            tl_w = tl_b[2] - tl_b[0]
+            dot_r = max(2, int(3.5 * scale))
+            tot_top_w = tl_w + (2 * dot_r + int(5 * scale) if s_col is not None else 0)
+            tx_cur = bx0 + (box_w - tot_top_w) // 2
+            ty_top = ry + max(4, int(8 * scale))
+            if s_col is not None:
+                cy_d = ty_top + (tl_b[3] - tl_b[1]) // 2
+                draw.ellipse(
+                    [(tx_cur, cy_d - dot_r), (tx_cur + 2 * dot_r, cy_d + dot_r)],
+                    fill=(*s_col, 255),
+                )
+                tx_cur += 2 * dot_r + int(5 * scale)
+            draw.text((tx_cur, ty_top - tl_b[1]), top_lbl, font=f_tiny_b, fill=_TEXT_MUTED)
+
+            # Alt satır: büyük beyaz skor
+            sc_b = draw.textbbox((0, 0), s_score, font=f_band)
+            sc_x = bx0 + (box_w - (sc_b[2] - sc_b[0])) // 2
+            sc_y = ry + box_h - (sc_b[3] - sc_b[1]) - max(5, int(9 * scale)) - sc_b[1]
+            draw.text((sc_x, sc_y), s_score, font=f_band, fill=_TEXT_WHITE)
+
+            # Kutular arası beyaz ok (->)
+            if idx_s < 2:
+                arr_b = draw.textbbox((0, 0), "→", font=f_band)
+                ax_pos = bx0 + box_w + (box_gap - (arr_b[2] - arr_b[0])) // 2
+                ay_pos = ry + (box_h - (arr_b[3] - arr_b[1])) // 2 - arr_b[1]
+                draw.text((ax_pos, ay_pos), "→", font=f_band, fill=_TEXT_WHITE)
+
+        ry += box_h + max(6, int(10 * scale))
         draw.line(
-            [(rx, ry), (w - pad - int(14 * scale), ry)],
-            fill=(71, 85, 105, 180),
+            [(rx, ry), (w - pad - max(8, int(13 * scale)), ry)],
+            fill=(82, 82, 91, 200),
             width=1,
         )
-        ry += int(10 * scale)
+        ry += max(4, int(8 * scale))
 
-        draw.text(
-            (rx, ry),
-            f"M1 Gecikme: {tel['m1_latency_ms']:.1f} ms | M2 Gecikme: {tel['m2_latency_sec']:.2f} sn",
-            font=f_small_b,
-            fill=(125, 211, 252, 255),
-        )
-        ry += int(18 * scale)
-        draw.text(
-            (rx, ry),
-            f"M2 Hız: {tel['m2_tokens_per_sec']:.1f} tok/s | Peak VRAM: {tel['peak_vram_mb']:.1f} MB",
-            font=f_small,
-            fill=(186, 230, 253, 255),
-        )
+        hw_str = f"Gecikme: {float(tel['m1_latency_ms']):.1f} ms/kare   ·   Peak VRAM: {float(tel['peak_vram_mb']):.1f} MB"
+        draw.text((rx, ry), hw_str, font=f_small, fill=_TEXT_WHITE)
 
     composited = Image.alpha_composite(base_img, overlay).convert("RGB")
     return np.asarray(composited, dtype=np.uint8)

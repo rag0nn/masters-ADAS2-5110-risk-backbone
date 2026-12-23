@@ -19,6 +19,7 @@ results/
 *.safetensors
 *.bin
 *.mp4
+!demo.mp4
 
 # Notebooks checkpoints
 .ipynb_checkpoints/

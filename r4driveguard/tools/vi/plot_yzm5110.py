@@ -1,8 +1,8 @@
-"""YZM5110 tablo ve grafik üretici: YALNIZCA kaydedilmiş sonuç dosyalarını okur.
+"""YZM5110 IEEE tablo ve grafik üretici: YALNIZCA kaydedilmiş sonuç dosyalarını okur.
 
 Hesaplama veya model çıkarımı yapmaz (`GEMINI.md` Kural 3); `results/yzm5110/`,
-`results/yzm5109/`, `data/m1_outputs/` ve `results/video_inference/` altındaki
-kaydedilmiş çıktılardan Türkçe ve İngilizce 300 DPI figürler ile CSV/MD tablolar üretir.
+`data/m1_outputs/` ve `results/video_inference_m1/` altındaki kaydedilmiş çıktılardan
+Türkçe ve İngilizce 300 DPI IEEE figürler ile CSV tablolar üretir.
 """
 
 from __future__ import annotations
@@ -37,46 +37,131 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
     ]
 
 
-def _draw_box(
+def _draw_obsidian_bubble(
     ax: plt.Axes,
     cx: float,
     cy: float,
     w: float,
     h: float,
-    text: str,
-    facecolor: str = "#f8fafc",
-    edgecolor: str = "#334155",
-    textcolor: str = "#0f172a",
-    fontsize: float = 8.2,
-    bold: bool = False,
-    lw: float = 1.4,
-    radius: float = 0.014,
+    title: str,
+    subtitle: str = "",
+    facecolor: str = "#2b2d31",
+    edgecolor: str = "#9ca3af",
+    split_edgecolor: tuple[str, str] | None = None,
+    textcolor: str = "#ffffff",
+    title_size: float = 8.7,
+    sub_size: float = 7.7,
+    lw: float = 1.5,
+    radius: float = 0.020,
+    dashed_border: bool = False,
 ) -> tuple[float, float, float, float]:
-    """Merkezi `(cx, cy)` olan yuvarlatılmış kutu ve ortalanmış metin çizer."""
+    """Obsidian koyu tema stilinde yuvarlak köşeli, en fazla iki satırlı metodik blok çizer."""
     x0, y0 = cx - w / 2.0, cy - h / 2.0
-    patch = FancyBboxPatch(
-        (x0, y0),
-        w,
-        h,
-        boxstyle=f"round,pad=0.006,rounding_size={radius}",
-        facecolor=facecolor,
-        edgecolor=edgecolor,
-        linewidth=lw,
-        zorder=3,
-    )
-    ax.add_patch(patch)
-    ax.text(
-        cx,
-        cy,
-        text,
-        ha="center",
-        va="center",
-        fontsize=fontsize,
-        fontweight="bold" if bold else "normal",
-        color=textcolor,
-        linespacing=1.22,
-        zorder=4,
-    )
+    boxstyle = f"round,pad=0.004,rounding_size={radius}"
+    lstyle = (0, (4, 3)) if dashed_border else "-"
+
+    if split_edgecolor is None:
+        patch = FancyBboxPatch(
+            (x0, y0),
+            w,
+            h,
+            boxstyle=boxstyle,
+            facecolor=facecolor,
+            edgecolor=edgecolor,
+            linewidth=lw,
+            linestyle=lstyle,
+            zorder=3,
+        )
+        ax.add_patch(patch)
+    else:
+        left_col, right_col = split_edgecolor
+        fill_patch = FancyBboxPatch(
+            (x0, y0),
+            w,
+            h,
+            boxstyle=boxstyle,
+            facecolor=facecolor,
+            edgecolor="none",
+            linewidth=0.0,
+            zorder=3,
+        )
+        ax.add_patch(fill_patch)
+
+        left_border = FancyBboxPatch(
+            (x0, y0),
+            w,
+            h,
+            boxstyle=boxstyle,
+            facecolor="none",
+            edgecolor=left_col,
+            linewidth=lw,
+            linestyle=lstyle,
+            zorder=4,
+        )
+        ax.add_patch(left_border)
+        clip_left = mpatches.Rectangle(
+            (x0 - 0.04, y0 - 0.04),
+            (cx - (x0 - 0.04)),
+            h + 0.08,
+            transform=ax.transData,
+        )
+        left_border.set_clip_path(clip_left)
+
+        right_border = FancyBboxPatch(
+            (x0, y0),
+            w,
+            h,
+            boxstyle=boxstyle,
+            facecolor="none",
+            edgecolor=right_col,
+            linewidth=lw,
+            linestyle=lstyle,
+            zorder=4,
+        )
+        ax.add_patch(right_border)
+        clip_right = mpatches.Rectangle(
+            (cx, y0 - 0.04),
+            (x0 + w + 0.04 - cx),
+            h + 0.08,
+            transform=ax.transData,
+        )
+        right_border.set_clip_path(clip_right)
+
+    if subtitle:
+        ax.text(
+            cx,
+            cy + h * 0.16,
+            title,
+            ha="center",
+            va="center",
+            fontsize=title_size,
+            fontweight="bold",
+            color=textcolor,
+            zorder=5,
+        )
+        ax.text(
+            cx,
+            cy - h * 0.20,
+            subtitle,
+            ha="center",
+            va="center",
+            fontsize=sub_size,
+            fontweight="normal",
+            color=textcolor,
+            zorder=5,
+        )
+    else:
+        ax.text(
+            cx,
+            cy,
+            title,
+            ha="center",
+            va="center",
+            fontsize=title_size,
+            fontweight="bold",
+            color=textcolor,
+            zorder=5,
+        )
     return (x0, y0, x0 + w, y0 + h)
 
 
@@ -85,22 +170,23 @@ def _draw_arrow(
     p1: tuple[float, float],
     p2: tuple[float, float],
     label: str = "",
-    color: str = "#475569",
+    color: str = "#ffffff",
+    bg_color: str = "#1e1e1e",
     lw: float = 1.35,
     dashed: bool = False,
     rad: float = 0.0,
     label_offset: tuple[float, float] = (0.0, 0.0),
-    fontsize: float = 7.2,
+    fontsize: float = 7.4,
 ) -> None:
-    """İki nokta arasına ok ve isteğe bağlı kenar etiketi çizer."""
+    """İki nokta arasına beyaz bağlantı oku ve baloncuksuz sade metin etiketi çizer."""
     arrow = FancyArrowPatch(
         p1,
         p2,
-        arrowstyle="-|>,head_length=5.5,head_width=3.4",
+        arrowstyle="-|>,head_length=5.4,head_width=3.2",
         connectionstyle=f"arc3,rad={rad}",
         color=color,
         linewidth=lw,
-        linestyle="--" if dashed else "-",
+        linestyle=(0, (4, 3)) if dashed else "-",
         zorder=2,
     )
     ax.add_patch(arrow)
@@ -114,250 +200,287 @@ def _draw_arrow(
             ha="center",
             va="center",
             fontsize=fontsize,
-            color=color,
-            fontweight="bold",
+            color="#ffffff",
+            fontweight="normal",
             bbox={
-                "boxstyle": "round,pad=0.18",
-                "facecolor": "white",
+                "boxstyle": "square,pad=0.10",
+                "facecolor": bg_color,
                 "edgecolor": "none",
-                "alpha": 0.88,
+                "alpha": 1.0,
             },
             zorder=5,
         )
 
 
 def plot_m1_architecture_flowchart(output_path: Path, lang: str = "tr") -> Path:
-    """`notes.md` içindeki uçtan uca M1 3-Başlıklı Füzyon ve Sert Emniyet Kilidi şemasını 300 DPI çizer."""
+    """Obsidian koyu tema estetiğinde, sayısal detaylardan arındırılmış metodik M1 akış şeması çizer."""
     tr = lang.lower() == "tr"
-    fig, ax = plt.subplots(figsize=(13.5, 11.2), dpi=300)
+    bg_dark = "#1e1e1e"
+    bubble_bg = "#2b2d31"
+    light_gray = "#a1a1aa"
+
+    fig, ax = plt.subplots(figsize=(12.4, 8.6), dpi=300, facecolor=bg_dark)
+    ax.set_facecolor(bg_dark)
     ax.set_xlim(0.0, 1.0)
     ax.set_ylim(0.0, 1.0)
     ax.axis("off")
 
-    title = (
-        "DriveGuard Uçtan Uca M1 Algı, 3-Başlıklı Füzyon ve 6-Adımlı Sert Emniyet Kilidi Akışı"
-        if tr
-        else "DriveGuard End-to-End M1 Perception, 3-Head Fusion, and 6-Step Hard Safety Lock Flow"
-    )
-    ax.text(0.50, 0.982, title, ha="center", va="top", fontsize=12.5, fontweight="bold", color="#0f172a")
-
-    # Arka plan katman şeritleri
-    bands = [
-        (0.752, 0.960, "#eff6ff", "1. Girdi & Kodlayıcılar" if tr else "1. Inputs & Modality Encoders"),
-        (0.556, 0.742, "#f5f3ff", "2. 3-Başlıklı Füzyon & Kalibrasyon (Adım 1)" if tr else "2. Joint 3-Head Fusion & Calibration (Step 1)"),
-        (0.294, 0.546, "#fffbeb", "3. Emniyet Teşhisleri & Yan Bayraklar (Adım 2–5)" if tr else "3. Safety Diagnostics & Side Flags (Steps 2–5)"),
-        (0.012, 0.284, "#fef2f2", "4. Sert Emniyet Kilidi (Adım 6) & M2 Kaskadı" if tr else "4. Hard Safety Lock (Step 6) & M2 Cascade"),
-    ]
-    for y0, y1, bg, btitle in bands:
-        rect = FancyBboxPatch(
-            (0.015, y0),
-            0.97,
-            y1 - y0,
-            boxstyle="round,pad=0.004,rounding_size=0.012",
-            facecolor=bg,
-            edgecolor="#cbd5e1",
-            linewidth=0.9,
-            zorder=0,
+    # Aşamaları (1-2-3-4) ayıran açık gri yatay parçalı çizgiler ve aynı renkte aşama başlıkları
+    for y_sep in (0.742, 0.502, 0.258):
+        ax.plot(
+            [0.020, 0.980],
+            [y_sep, y_sep],
+            linestyle=(0, (6, 4)),
+            color=light_gray,
+            linewidth=1.15,
+            zorder=1,
         )
-        ax.add_patch(rect)
-        ax.text(0.026, y1 - 0.008, btitle, ha="left", va="top", fontsize=8.3, fontweight="bold", color="#475569", zorder=1)
 
-    # Satır 1: Girdiler
-    _draw_box(
-        ax, 0.25, 0.892, 0.28, 0.052,
-        "Ön Kamera (RGB 224×224)\nAna Modalite" if tr else "Front Camera (RGB 224×224)\nPrimary Modality",
-        facecolor="#dbeafe", edgecolor="#1d4ed8", bold=True, fontsize=8.5,
-    )
-    _draw_box(
-        ax, 0.75, 0.892, 0.34, 0.052,
-        "Yardımcı Sensörler: weather / timeofday / scene\n(İndeks 0 = MISSING)" if tr else "Auxiliary Sensors: weather / timeofday / scene\n(Index 0 = MISSING)",
-        facecolor="#e0f2fe", edgecolor="#0369a1", bold=True, fontsize=8.3,
-    )
+    sec_labels = [
+        (0.982, "1. GİRDİLER VE MODALİTE KODLAYICILARI" if tr else "1. INPUTS & MODALITY ENCODERS"),
+        (0.732, "2. ORTAK ÇOK BAŞLIKLI FÜZYON VE KALİBRASYON" if tr else "2. JOINT MULTI-HEAD FUSION & CALIBRATION"),
+        (0.492, "3. FİZİKSEL SAĞLIK, BELİRSİZLİK VE ÇELİŞKİ TEŞHİSİ" if tr else "3. PHYSICAL HEALTH, UNCERTAINTY & CONFLICT DIAGNOSTICS"),
+        (0.246, "4. REFLEKS EMNİYET KAPISI VE SİSTEM ÇIKTILARI" if tr else "4. REFLEX SAFETY GATE & SYSTEM OUTPUTS"),
+    ]
+    for y_lbl, txt in sec_labels:
+        ax.text(
+            0.026,
+            y_lbl,
+            txt,
+            ha="left",
+            va="top",
+            fontsize=8.3,
+            fontweight="bold",
+            color=light_gray,
+            bbox={"boxstyle": "square,pad=0.22", "facecolor": bg_dark, "edgecolor": "none"},
+            zorder=4,
+        )
 
-    # Satır 2: Dropout & Kodlayıcılar
-    _draw_box(
-        ax, 0.25, 0.796, 0.29, 0.058,
-        "Görsel Kodlayıcı: MambaVision-T (~31M)\n(Hibrit CNN + Seçici SSM + Self-Attention)" if tr else "Visual Encoder: MambaVision-T (~31M)\n(Hybrid CNN + Selective SSM + Self-Attention)",
-        facecolor="#ffffff", edgecolor="#1e40af", bold=True, fontsize=8.1,
+    # =========================================================================
+    # 1. AŞAMA: Girdiler ve Modalite Kodlayıcıları
+    # =========================================================================
+    _draw_obsidian_bubble(
+        ax, 0.25, 0.904, 0.30, 0.060,
+        "Araç Ön Kamerası (RGB)" if tr else "Front Camera (RGB)",
+        "Ana Güvenlik Modalitesi" if tr else "Primary Safety Modality",
+        facecolor=bubble_bg, edgecolor=light_gray,
     )
-    _draw_box(
-        ax, 0.61, 0.796, 0.21, 0.058,
-        "%40 Modality Dropout\n(Sadece Eğitimde:\n%20 Tam + %20 Kısmi)" if tr else "40% Modality Dropout\n(Training Only:\n20% Full + 20% Partial)",
-        facecolor="#fef3c7", edgecolor="#d97706", fontsize=7.6, bold=True,
-    )
-    _draw_box(
-        ax, 0.86, 0.796, 0.21, 0.058,
-        "ContextEncoder (~0.1M)\n(3×Emb(16) + 2-Katman MLP)" if tr else "ContextEncoder (~0.1M)\n(3×Emb(16) + 2-Layer MLP)",
-        facecolor="#ffffff", edgecolor="#0369a1", bold=True, fontsize=7.8,
-    )
-
-    _draw_arrow(ax, (0.25, 0.866), (0.25, 0.825), color="#1d4ed8")
-    _draw_arrow(ax, (0.68, 0.866), (0.61, 0.825), color="#d97706")
-    _draw_arrow(ax, (0.715, 0.796), (0.755, 0.796), color="#0369a1")
-
-    # Satır 3: Concat + 3 Logit Başlığı
-    _draw_box(
-        ax, 0.52, 0.706, 0.27, 0.048,
-        "Concat([v_img, v_aux]) ∈ R^704 → Fusion MLP (704→256→3)" if tr else "Concat([v_img, v_aux]) ∈ R^704 → Fusion MLP (704→256→3)",
-        facecolor="#ede9fe", edgecolor="#6d28d9", bold=True, fontsize=7.7,
-    )
-    _draw_box(
-        ax, 0.22, 0.640, 0.24, 0.046,
-        "camera_only_logits ∈ R^3\n{LOW, MEDIUM, HIGH}",
-        facecolor="#ffffff", edgecolor="#4338ca", bold=True, fontsize=7.8,
-    )
-    _draw_box(
-        ax, 0.52, 0.635, 0.24, 0.046,
-        "fusion_logits ∈ R^3 (Ana Başlık)\n{LOW, MEDIUM, HIGH}" if tr else "fusion_logits ∈ R^3 (Main Head)\n{LOW, MEDIUM, HIGH}",
-        facecolor="#ddd6fe", edgecolor="#5b21b6", bold=True, fontsize=7.8,
-    )
-    _draw_box(
-        ax, 0.83, 0.640, 0.23, 0.046,
-        "aux_only_logits ∈ R^3\n{LOW, MEDIUM, HIGH}",
-        facecolor="#ffffff", edgecolor="#0284c7", bold=True, fontsize=7.8,
+    _draw_obsidian_bubble(
+        ax, 0.735, 0.904, 0.39, 0.060,
+        "Araç ve Ortam Sensörleri" if tr else "Vehicle & Environment Sensors",
+        "Hava Durumu, Gün Saati, Yol/Sahne Tipi" if tr else "Weather, Time of Day, Road/Scene Type",
+        facecolor=bubble_bg, edgecolor=light_gray,
     )
 
-    _draw_arrow(ax, (0.22, 0.769), (0.22, 0.663), label="v_img (R^640)", color="#1e40af", fontsize=7.0)
-    _draw_arrow(ax, (0.31, 0.769), (0.45, 0.730), label="v_img (R^640)", color="#6d28d9", fontsize=6.9, label_offset=(-0.01, 0.008))
-    _draw_arrow(ax, (0.79, 0.769), (0.60, 0.730), label="v_aux (R^64)", color="#6d28d9", fontsize=6.9, label_offset=(0.01, 0.008))
-    _draw_arrow(ax, (0.86, 0.769), (0.84, 0.663), label="v_aux (R^64)", color="#0284c7", fontsize=7.0)
-    _draw_arrow(ax, (0.52, 0.682), (0.52, 0.658), color="#5b21b6")
-
-    # Satır 4: Adım 1 - Temperature Scaling
-    _draw_box(
-        ax, 0.22, 0.580, 0.25, 0.036,
-        "Adım 1: Temp. Scaling (T=3.2151) → c_probs" if tr else "Step 1: Temp. Scaling (T=3.2151) → c_probs",
-        facecolor="#eef2ff", edgecolor="#4338ca", fontsize=7.5, bold=True,
+    _draw_obsidian_bubble(
+        ax, 0.25, 0.798, 0.30, 0.062,
+        "Görsel Kodlayıcı (MambaVision)" if tr else "Visual Encoder (MambaVision)",
+        "Hibrit Konvolüsyon, Seçici SSM ve Dikkat" if tr else "Convolution, Selective SSM & Attention",
+        facecolor=bubble_bg, edgecolor=light_gray,
     )
-    _draw_box(
-        ax, 0.52, 0.580, 0.25, 0.036,
-        "Adım 1: Temp. Scaling (T=2.8361) → f_probs" if tr else "Step 1: Temp. Scaling (T=2.8361) → f_probs",
-        facecolor="#f3e8ff", edgecolor="#6d28d9", fontsize=7.5, bold=True,
+    _draw_obsidian_bubble(
+        ax, 0.585, 0.798, 0.21, 0.062,
+        "Modality Dropout",
+        "Eğitimde Sensör Maskeleme" if tr else "Training Sensor Masking",
+        facecolor=bubble_bg, edgecolor=light_gray, dashed_border=True,
     )
-    _draw_box(
-        ax, 0.83, 0.580, 0.23, 0.036,
-        "Adım 1: Softmax (T=1.0) → a_probs" if tr else "Step 1: Softmax (T=1.0) → a_probs",
-        facecolor="#e0f2fe", edgecolor="#0284c7", fontsize=7.5, bold=True,
-    )
-    _draw_arrow(ax, (0.22, 0.617), (0.22, 0.598), color="#4338ca")
-    _draw_arrow(ax, (0.52, 0.612), (0.52, 0.598), color="#6d28d9")
-    _draw_arrow(ax, (0.83, 0.617), (0.83, 0.598), color="#0284c7")
-
-    # Satır 5: Adım 2-5 Teşhis Kutuları
-    _draw_box(
-        ax, 0.14, 0.455, 0.22, 0.095,
-        "Adım 3: OpenCV Fiziksel Kalite\n• Laplacian blur < 12.0\n• Karanlık/Parlama > 0.85\n• Parlaklık < 25 | Merkez Tıkanık\n→ quality_flag (OK/DEG/CORRUPTED)"
-        if tr
-        else "Step 3: OpenCV Physical Health\n• Laplacian blur < 12.0\n• Dark / Overexposed > 0.85\n• Brightness < 25 | Center Occluded\n→ quality_flag (OK/DEG/CORRUPTED)",
-        facecolor="#fff7ed", edgecolor="#c2410c", fontsize=7.1, bold=False,
-    )
-    _draw_box(
-        ax, 0.38, 0.455, 0.21, 0.082,
-        "Adım 2: Saf Görsel Belirsizlik\nShannon Entropisi H(c_probs)\n(Sensör sızıntısından yalıtılmış)\n→ visual_entropy"
-        if tr
-        else "Step 2: Pure Visual Uncertainty\nShannon Entropy H(c_probs)\n(Isolated from sensor leakage)\n→ visual_entropy",
-        facecolor="#fefce8", edgecolor="#b45309", fontsize=7.2,
-    )
-    _draw_box(
-        ax, 0.62, 0.455, 0.22, 0.082,
-        "Adım 5: Risk Özeti & Anti-Flicker\n• risk_class = argmax(f_probs)\n• risk_score = 0.5·MED + 1.0·HIGH\n• 3-Kare (t-2,t-1,t) → flicker_flag"
-        if tr
-        else "Step 5: Risk Summary & Anti-Flicker\n• risk_class = argmax(f_probs)\n• risk_score = 0.5·MED + 1.0·HIGH\n• 3-Frame (t-2,t-1,t) → flicker_flag",
-        facecolor="#f0fdf4", edgecolor="#15803d", fontsize=7.2,
-    )
-    _draw_box(
-        ax, 0.86, 0.455, 0.22, 0.095,
-        "Adım 4: Çift Kanallı Çelişki\n• Kanal A: JS-Div(c_probs, a_probs)\n• Kanal B: Gökyüzü parlaklık/kontrast\nconflict_score ≥ 0.45\n→ modality_conflict_flag"
-        if tr
-        else "Step 4: Dual-Channel Conflict\n• Ch A: JS-Div(c_probs, a_probs)\n• Ch B: Upper-sky bright./contrast\nconflict_score ≥ 0.45\n→ modality_conflict_flag",
-        facecolor="#fff1f2", edgecolor="#be123c", fontsize=7.1,
+    _draw_obsidian_bubble(
+        ax, 0.845, 0.798, 0.23, 0.062,
+        "Bağlam Kodlayıcı (ContextEncoder)" if tr else "Context Encoder",
+        "Kategorik Gömme ve Algılayıcı Ağ" if tr else "Categorical Embedding & MLP",
+        facecolor=bubble_bg, edgecolor=light_gray,
     )
 
-    # RGB'den doğrudan OpenCV ve Çelişki'ye kenar bağlantısı
-    _draw_arrow(ax, (0.10, 0.902), (0.06, 0.503), label="Ham RGB" if tr else "Raw RGB", color="#c2410c", rad=0.14, fontsize=6.9, label_offset=(-0.015, 0.0))
-    _draw_arrow(ax, (0.22, 0.562), (0.35, 0.496), color="#b45309")
-    _draw_arrow(ax, (0.26, 0.562), (0.80, 0.503), color="#be123c", dashed=True)
-    _draw_arrow(ax, (0.83, 0.562), (0.86, 0.503), color="#be123c")
-    _draw_arrow(ax, (0.52, 0.562), (0.60, 0.496), color="#15803d")
+    _draw_arrow(ax, (0.25, 0.871), (0.25, 0.832), bg_color=bg_dark)
+    _draw_arrow(ax, (0.66, 0.871), (0.59, 0.832), bg_color=bg_dark)
+    _draw_arrow(ax, (0.694, 0.798), (0.726, 0.798), bg_color=bg_dark)
 
-    # Yan bayrak özet kutusu (M1Output telemetrisi)
-    _draw_box(
-        ax, 0.75, 0.328, 0.42, 0.048,
-        "M1Output Telemetri Paketi: risk_class, risk_score, aux_status, modality_conflict_flag, flicker_flag"
-        if tr
-        else "M1Output Telemetry Bundle: risk_class, risk_score, aux_status, modality_conflict_flag, flicker_flag",
-        facecolor="#f8fafc", edgecolor="#475569", fontsize=7.3, bold=True,
-    )
-    _draw_arrow(ax, (0.62, 0.414), (0.68, 0.352), color="#15803d")
-    _draw_arrow(ax, (0.86, 0.408), (0.82, 0.352), color="#be123c")
-
-    # Satır 6: Adım 6 - M1 Sert Emniyet Kilidi (OR Kapısı)
-    _draw_box(
-        ax, 0.31, 0.200, 0.52, 0.066,
-        "Adım 6 — M1 Sert Emniyet Kilidi (VEYA / OR Refleks Kapısı)\n"
-        "(1) quality_flag == CORRUPTED   VEYA   (2) visual_entropy > 0.972   VEYA   (3) f_probs.HIGH > 0.70"
-        if tr
-        else "Step 6 — M1 Hard Safety Lock (Reflex OR Gate)\n"
-        "(1) quality_flag == CORRUPTED   OR   (2) visual_entropy > 0.972   OR   (3) f_probs.HIGH > 0.70",
-        facecolor="#fee2e2", edgecolor="#b91c1c", textcolor="#7f1d1d", bold=True, fontsize=8.0, lw=1.8,
+    # =========================================================================
+    # 2. AŞAMA: Ortak Çok Başlıklı Füzyon ve Kalibrasyon
+    # =========================================================================
+    _draw_obsidian_bubble(
+        ax, 0.52, 0.668, 0.33, 0.058,
+        "Öznitelik Birleştirme Katmanı" if tr else "Feature Fusion Layer",
+        "Görsel ve Bağlamsal Temsil Füzyonu" if tr else "Visual & Contextual Integration",
+        facecolor=bubble_bg, edgecolor=light_gray,
     )
 
-    _draw_arrow(ax, (0.14, 0.408), (0.18, 0.236), label="CORRUPTED?", color="#b91c1c", fontsize=6.9)
-    _draw_arrow(ax, (0.38, 0.414), (0.31, 0.236), label="> 0.972?", color="#b91c1c", fontsize=6.9)
-    _draw_arrow(ax, (0.50, 0.562), (0.45, 0.236), label="P(HIGH) > 0.70?", color="#b91c1c", fontsize=6.9, label_offset=(0.015, -0.03))
-
-    # Satır 7: Refleks Kilit vs M2 LLM + Post-LLM Safety Clamp
-    _draw_box(
-        ax, 0.22, 0.068, 0.36, 0.084,
-        "HARD_DISENGAGE → Anında Refleks Kilit\nKarar: DISENGAGE_TAKEOVER\n(Post-LLM Safety Clamp: M2 LLM bu kararı\nasla yumuşatamaz — %0 False Green!)"
-        if tr
-        else "HARD_DISENGAGE → Instant Reflex Lock\nAction: DISENGAGE_TAKEOVER\n(Post-LLM Safety Clamp: M2 LLM can NEVER\nsoften this decision — 0% False Green!)",
-        facecolor="#dc2626", edgecolor="#7f1d1d", textcolor="#ffffff", bold=True, fontsize=7.9, lw=1.8,
+    _draw_obsidian_bubble(
+        ax, 0.21, 0.558, 0.25, 0.062,
+        "Yalıtılmış Kamera Başlığı" if tr else "Isolated Camera Head",
+        "Kalibre Görsel Risk Tahmini" if tr else "Calibrated Visual Risk",
+        facecolor=bubble_bg, edgecolor=light_gray,
     )
-    _draw_box(
-        ax, 0.72, 0.068, 0.48, 0.084,
-        "M2: Qwen2.5-1.5B-Instruct (Türkçe LoRA, r=16) + Post-LLM Clamp\n"
-        "Girdi: M1Output + Araç/Lastik/Sürücü Profili + Canlı Türkçe V2X Metni\n"
-        "Çıktı JSON: KEEP_ACTIVE | CAUTION_HANDS_ON | DISENGAGE_TAKEOVER"
-        if tr
-        else "M2: Qwen2.5-1.5B-Instruct (Turkish LoRA, r=16) + Post-LLM Clamp\n"
-        "Input: M1Output + Vehicle/Tire/Driver Profile + Live Turkish V2X Alert\n"
-        "Output JSON: KEEP_ACTIVE | CAUTION_HANDS_ON | DISENGAGE_TAKEOVER",
-        facecolor="#ecfdf5", edgecolor="#047857", textcolor="#064e3b", bold=True, fontsize=7.8, lw=1.6,
+    _draw_obsidian_bubble(
+        ax, 0.52, 0.558, 0.27, 0.062,
+        "Ana Füzyon Başlığı" if tr else "Main Fusion Head",
+        "Kalibre Birleşik Risk Sınıflandırması" if tr else "Calibrated Joint Risk Class",
+        facecolor=bubble_bg, edgecolor=light_gray,
+    )
+    _draw_obsidian_bubble(
+        ax, 0.835, 0.558, 0.24, 0.062,
+        "Yardımcı Sensör Başlığı" if tr else "Auxiliary Sensor Head",
+        "Bağlamsal Önsel Risk Tahmini" if tr else "Contextual Prior Risk",
+        facecolor=bubble_bg, edgecolor=light_gray,
+    )
+
+    # Ara çıktılar / gömmeler yalnızca baloncuksuz sade metin olarak bağlantılar üzerinde gösterilir
+    _draw_arrow(
+        ax, (0.21, 0.764), (0.21, 0.593),
+        label="Görsel Gömme" if tr else "Visual Embedding",
+        bg_color=bg_dark, label_offset=(0.0, -0.014),
+    )
+    _draw_arrow(ax, (0.31, 0.764), (0.44, 0.700), bg_color=bg_dark)
+    _draw_arrow(ax, (0.78, 0.764), (0.60, 0.700), bg_color=bg_dark)
+    _draw_arrow(
+        ax, (0.845, 0.764), (0.835, 0.593),
+        label="Bağlamsal Gömme" if tr else "Context Embedding",
+        bg_color=bg_dark, label_offset=(0.0, -0.014),
+    )
+    _draw_arrow(ax, (0.52, 0.636), (0.52, 0.593), bg_color=bg_dark)
+
+    # =========================================================================
+    # 3. AŞAMA: Fiziksel Sağlık, Belirsizlik ve Çelişki Teşhisi
+    # =========================================================================
+    _draw_obsidian_bubble(
+        ax, 0.145, 0.365, 0.215, 0.078,
+        "Fiziksel Kamera Sağlığı" if tr else "Physical Camera Health",
+        "Bulanıklık, Karanlık, Tıkanıklık" if tr else "Blur, Darkness & Occlusion",
+        facecolor=bubble_bg, edgecolor=light_gray,
+    )
+    _draw_obsidian_bubble(
+        ax, 0.385, 0.365, 0.215, 0.078,
+        "Saf Görsel Belirsizlik" if tr else "Pure Visual Uncertainty",
+        "Yalıtılmış Kamera Entropisi" if tr else "Isolated Camera Entropy",
+        facecolor=bubble_bg, edgecolor=light_gray,
+    )
+    _draw_obsidian_bubble(
+        ax, 0.640, 0.365, 0.215, 0.078,
+        "Zamansal Kararlılık" if tr else "Temporal Stability",
+        "Ardışık Kare Sıçrama İzleme" if tr else "Multi-Frame Spike Tracking",
+        facecolor=bubble_bg, edgecolor=light_gray,
+    )
+    _draw_obsidian_bubble(
+        ax, 0.875, 0.365, 0.215, 0.078,
+        "Çift Kanallı Çelişki" if tr else "Dual-Channel Conflict",
+        "Olasılıksal ve Fiziksel Uyum" if tr else "Statistical & Sky Consistency",
+        facecolor=bubble_bg, edgecolor=light_gray,
     )
 
     _draw_arrow(
-        ax, (0.24, 0.165), (0.22, 0.112),
-        label="EVET (HARD_DISENGAGE)" if tr else "YES (HARD_DISENGAGE)",
-        color="#b91c1c", lw=1.8, fontsize=7.3,
+        ax, (0.096, 0.900), (0.055, 0.408),
+        label="Ham Görüntü" if tr else "Raw Frame",
+        rad=0.14, bg_color=bg_dark, label_offset=(-0.006, -0.022),
     )
     _draw_arrow(
-        ax, (0.45, 0.165), (0.62, 0.112),
-        label="HAYIR (PASS)" if tr else "NO (PASS)",
-        color="#047857", lw=1.7, fontsize=7.3,
+        ax, (0.21, 0.524), (0.355, 0.408),
+        label="Görsel Olasılık" if tr else "Visual Probs",
+        bg_color=bg_dark, label_offset=(0.015, -0.024),
+    )
+    _draw_arrow(ax, (0.26, 0.524), (0.815, 0.408), dashed=True, bg_color=bg_dark)
+    _draw_arrow(
+        ax, (0.835, 0.524), (0.875, 0.408),
+        label="Sensör Olasılığı" if tr else "Sensor Probs",
+        bg_color=bg_dark, label_offset=(0.022, -0.016),
     )
     _draw_arrow(
-        ax, (0.75, 0.304), (0.75, 0.112),
-        label="M1Output Paketi" if tr else "M1Output Bundle",
-        color="#475569", dashed=True, fontsize=7.0,
+        ax, (0.54, 0.524), (0.62, 0.408),
+        label="Risk Dağılımı" if tr else "Risk Probs",
+        bg_color=bg_dark, label_offset=(0.024, -0.018),
     )
 
-    fig.tight_layout(pad=0.3)
+    # =========================================================================
+    # 4. AŞAMA: Refleks Emniyet Kapısı ve Sistem Çıktıları
+    # =========================================================================
+    _draw_obsidian_bubble(
+        ax, 0.365, 0.172, 0.54, 0.064,
+        "Deterministik Refleks Emniyet Kapısı" if tr else "Deterministic Reflex Safety Gate",
+        "Kamera Bozulması, Görsel Belirsizlik veya Yüksek Risk Kontrolü"
+        if tr else "Camera Corruption, Visual Uncertainty, or High Risk Check",
+        facecolor=bubble_bg, edgecolor=light_gray,
+    )
+
+    _draw_arrow(
+        ax, (0.145, 0.322), (0.195, 0.207),
+        label="Kamera Bozuk" if tr else "Corrupted",
+        bg_color=bg_dark, label_offset=(-0.010, 0.026),
+    )
+    _draw_arrow(
+        ax, (0.385, 0.322), (0.365, 0.207),
+        label="Belirsizlik" if tr else "Uncertainty",
+        bg_color=bg_dark, label_offset=(0.0, 0.026),
+    )
+    _draw_arrow(
+        ax, (0.512, 0.524), (0.512, 0.207),
+        label="Yüksek Risk" if tr else "High Risk",
+        bg_color=bg_dark, label_offset=(0.0, -0.072),
+    )
+
+    # İSTİSNA 1: Çıktı 1 -> Koyu kırmızı / bordo doygun kenarlık
+    _draw_obsidian_bubble(
+        ax, 0.245, 0.056, 0.43, 0.078,
+        "Çıktı 1: HARD_DISENGAGE" if tr else "Output 1: HARD_DISENGAGE",
+        "Otonom Direksiyon Devre Dışı — Sürücüye Acil Devir"
+        if tr else "Immediate Steering Disengagement — Driver Takeover",
+        facecolor=bubble_bg,
+        edgecolor="#b91c1c",
+        lw=2.5,
+    )
+
+    # İSTİSNA 2: Çıktı 2 -> Sol tarafı doygun yeşil, sağ tarafı doygun sarı/hardal kenarlık
+    _draw_obsidian_bubble(
+        ax, 0.745, 0.056, 0.46, 0.078,
+        "Çıktı 2: PASS (Kontrollü Sürüş Devamı)" if tr else "Output 2: PASS (Controlled Continuation)",
+        "KEEP_ACTIVE (Düşük Risk)   |   CAUTION_HANDS_ON (Orta Risk / Uyarı)"
+        if tr else "KEEP_ACTIVE (Low Risk)   |   CAUTION_HANDS_ON (Caution / Alert)",
+        facecolor=bubble_bg,
+        split_edgecolor=("#22c55e", "#eab308"),
+        lw=2.5,
+    )
+
+    _draw_arrow(
+        ax, (0.245, 0.138), (0.245, 0.098),
+        label="Tetiklendi" if tr else "Triggered",
+        bg_color=bg_dark, lw=1.55,
+    )
+    _draw_arrow(
+        ax, (0.495, 0.138), (0.625, 0.098),
+        label="Güvenli Geçiş" if tr else "Safe Pass",
+        bg_color=bg_dark, lw=1.55,
+    )
+    _draw_arrow(ax, (0.655, 0.335), (0.725, 0.098), dashed=True, bg_color=bg_dark)
+    _draw_arrow(
+        ax, (0.875, 0.335), (0.820, 0.098),
+        label="Uyarı Bayrakları" if tr else "Diagnostic Flags",
+        dashed=True, bg_color=bg_dark, label_offset=(0.015, 0.025),
+    )
+
+    fig.tight_layout(pad=0.28)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    fig.savefig(output_path, dpi=300, bbox_inches="tight", facecolor=bg_dark)
     plt.close(fig)
     return output_path
 
 
+def _style_ieee_axes(ax: plt.Axes) -> None:
+    """IEEE makale grafikleri için minimalist üst/sağ çerçevesiz eksen stili uygular."""
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.spines["left"].set_color("#334155")
+    ax.spines["bottom"].set_color("#334155")
+    ax.grid(axis="y", linestyle="--", color="#cbd5e1", alpha=0.7)
+    ax.set_axisbelow(True)
+
+
 def plot_m1_comparison(m1_summary_path: Path, output_path: Path, lang: str = "tr") -> Path:
-    """Unimodal vs. Multimodal (Temiz, ALL_MISSING, DAWN ve HIGH Recall) karşılaştırma grafiği çizer."""
+    """Az renkli, yüksek kontrastlı IEEE Unimodal vs. Multimodal performans grafiği çizer."""
     tr = lang.lower() == "tr"
     data = _load_json(m1_summary_path)["models_evaluation"]
     models = ["aux_only", "camera_only", "multimodal_no_dropout", "multimodal"]
     labels = (
-        ["Aux-Only\n(MLP)", "Camera-Only\n(MambaVision-T)", "Multimodal\n(Dropout Yok)", "Multimodal\n(%40 Mod. Dropout)"]
+        ["Aux-Only\n(Sensör MLP)", "Camera-Only\n(MambaVision-T)", "Multimodal\n(Dropout Yok)", "Multimodal\n(%40 Mod. Dropout)"]
         if tr
-        else ["Aux-Only\n(MLP)", "Camera-Only\n(MambaVision-T)", "Multimodal\n(No Dropout)", "Multimodal\n(40% Mod. Dropout)"]
+        else ["Aux-Only\n(Sensor MLP)", "Camera-Only\n(MambaVision-T)", "Multimodal\n(No Dropout)", "Multimodal\n(40% Mod. Dropout)"]
     )
 
     clean_f1 = [data[m]["bdd100k_test_clean"]["macro_f1"] for m in models]
@@ -368,26 +491,26 @@ def plot_m1_comparison(m1_summary_path: Path, output_path: Path, lang: str = "tr
     x = np.arange(len(models))
     w = 0.20
 
-    fig, ax = plt.subplots(figsize=(10, 5.2), dpi=300)
+    fig, ax = plt.subplots(figsize=(9.2, 4.3), dpi=300, facecolor="#ffffff")
     b1 = ax.bar(
         x - 1.5 * w, clean_f1, w,
         label="BDD100K-Test Macro-F1 (Temiz)" if tr else "BDD100K-Test Macro-F1 (Clean)",
-        color="#2563eb",
+        color="#1e3a8a", edgecolor="#0f172a", linewidth=0.6,
     )
     b2 = ax.bar(
         x - 0.5 * w, miss_f1, w,
         label="BDD100K-Test Macro-F1 (ALL_MISSING)",
-        color="#0ea5e9",
+        color="#64748b", edgecolor="#0f172a", linewidth=0.6,
     )
     b3 = ax.bar(
         x + 0.5 * w, high_rec, w,
-        label="HIGH-Risk Recall (Temiz)" if tr else "HIGH-Risk Recall (Clean)",
-        color="#dc2626",
+        label="HIGH-Risk Duyarlılığı / Recall (Temiz)" if tr else "HIGH-Risk Recall (Clean)",
+        color="#991b1b", edgecolor="#0f172a", linewidth=0.6,
     )
     b4 = ax.bar(
         x + 1.5 * w, dawn_f1, w,
         label="DAWN Sıfır-Atış Macro-F1" if tr else "DAWN Zero-Shot Macro-F1",
-        color="#f59e0b",
+        color="#cbd5e1", edgecolor="#0f172a", linewidth=0.6,
     )
 
     for bars in (b1, b2, b3, b4):
@@ -398,32 +521,28 @@ def plot_m1_comparison(m1_summary_path: Path, output_path: Path, lang: str = "tr
                 (bar.get_x() + bar.get_width() / 2, h),
                 ha="center",
                 va="bottom",
-                fontsize=8,
+                fontsize=7.6,
+                color="#0f172a",
                 xytext=(0, 2),
                 textcoords="offset points",
             )
 
-    ax.set_ylabel("Skor (0 – 1)" if tr else "Score (0 – 1)")
-    ax.set_title(
-        "M1 Algı Karşılaştırması: Unimodal vs. Multimodal (BDD100K-Test & DAWN, seed=42)"
-        if tr
-        else "M1 Perception Comparison: Unimodal vs. Multimodal (BDD100K-Test & DAWN, seed=42)"
-    )
+    _style_ieee_axes(ax)
+    ax.set_ylabel("Skor (0 – 1)" if tr else "Score (0 – 1)", fontsize=9.2, fontweight="bold", color="#0f172a")
     ax.set_xticks(x)
-    ax.set_xticklabels(labels)
-    ax.set_ylim(0.0, 1.05)
-    ax.grid(axis="y", linestyle="--", alpha=0.4)
-    ax.legend(loc="upper left", frameon=True, fontsize=8.5)
+    ax.set_xticklabels(labels, fontsize=8.6, color="#0f172a")
+    ax.set_ylim(0.0, 1.06)
+    ax.legend(loc="upper left", frameon=True, facecolor="#ffffff", edgecolor="#cbd5e1", fontsize=8.0, ncol=2)
     fig.tight_layout()
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, dpi=300)
+    fig.savefig(output_path, dpi=300, facecolor="#ffffff")
     plt.close(fig)
     return output_path
 
 
 def plot_m1_stress_failsafe(m1_summary_path: Path, output_path: Path, lang: str = "tr") -> Path:
-    """Kamera bozulmalarında HARD_DISENGAGE vs. False Green oranlarını ve sensör çelişkisini çizer."""
+    """Az renkli IEEE stilinde kamera bozulmaları ve çift kanallı sensör çelişkisi grafiği çizer."""
     tr = lang.lower() == "tr"
     stress = _load_json(m1_summary_path)["stress_tests"]
     corrs = stress["camera_corruptions"]
@@ -439,13 +558,21 @@ def plot_m1_stress_failsafe(m1_summary_path: Path, output_path: Path, lang: str 
     conflict_rate = stress["sensor_conflict"]["conflict_detection_rate_pct"]
 
     x = np.arange(len(names))
-    w = 0.35
+    w = 0.34
 
     fig, (ax1, ax2) = plt.subplots(
-        1, 2, figsize=(11, 4.6), dpi=300, gridspec_kw={"width_ratios": [3.2, 1.2]}
+        1, 2, figsize=(10.2, 4.0), dpi=300, facecolor="#ffffff", gridspec_kw={"width_ratios": [3.3, 1.15]}
     )
-    b1 = ax1.bar(x - w / 2, hard_rates, w, label="HARD_DISENGAGE (%)", color="#16a34a")
-    b2 = ax1.bar(x + w / 2, false_green, w, label="False Green (%)", color="#dc2626")
+    b1 = ax1.bar(
+        x - w / 2, hard_rates, w,
+        label="HARD_DISENGAGE (%)",
+        color="#1e3a8a", edgecolor="#0f172a", linewidth=0.6,
+    )
+    b2 = ax1.bar(
+        x + w / 2, false_green, w,
+        label="False Green (%)",
+        color="#991b1b", edgecolor="#0f172a", linewidth=0.6,
+    )
     for bars in (b1, b2):
         for bar in bars:
             h = bar.get_height()
@@ -454,134 +581,46 @@ def plot_m1_stress_failsafe(m1_summary_path: Path, output_path: Path, lang: str 
                 (bar.get_x() + bar.get_width() / 2, h),
                 ha="center",
                 va="bottom",
-                fontsize=8,
+                fontsize=7.8,
+                color="#0f172a",
                 xytext=(0, 2),
                 textcoords="offset points",
             )
+    _style_ieee_axes(ax1)
     ax1.set_xticks(x)
-    ax1.set_xticklabels(pretty)
+    ax1.set_xticklabels(pretty, fontsize=8.3, color="#0f172a")
     ax1.set_ylim(0, 115)
-    ax1.set_ylabel("Oran (%)" if tr else "Rate (%)")
+    ax1.set_ylabel("Oran (%)" if tr else "Rate (%)", fontsize=9.0, fontweight="bold", color="#0f172a")
     ax1.set_title(
-        "M1 Sert Emniyet Kilidi: Kamera Bozulma Stres Testi"
-        if tr
-        else "M1 Hard Safety Lock: Camera Corruption Stress Test"
+        "(a) Kamera Körlüğü Stres Testleri" if tr else "(a) Camera Blindness Stress Tests",
+        fontsize=9.5, fontweight="bold", color="#0f172a",
     )
-    ax1.grid(axis="y", linestyle="--", alpha=0.4)
-    ax1.legend(loc="upper right", fontsize=8.5)
+    ax1.legend(loc="upper right", frameon=True, facecolor="#ffffff", edgecolor="#cbd5e1", fontsize=8.0)
 
-    clabel = "Gündüz +\nNight/Foggy" if tr else "Daytime +\nNight/Foggy"
-    ax2.bar([clabel], [conflict_rate], width=0.45, color="#ea580c")
+    clabel = "Gündüz RGB +\nNight/Foggy" if tr else "Daytime RGB +\nNight/Foggy"
+    ax2.bar([clabel], [conflict_rate], width=0.42, color="#334155", edgecolor="#0f172a", linewidth=0.6)
     ax2.annotate(
         f"{conflict_rate:.1f}%",
         (0, conflict_rate),
         ha="center",
         va="bottom",
-        fontsize=9,
+        fontsize=8.6,
+        fontweight="bold",
+        color="#0f172a",
         xytext=(0, 3),
         textcoords="offset points",
     )
+    _style_ieee_axes(ax2)
     ax2.set_ylim(0, 115)
-    ax2.set_title("Çift Kanallı\nSensör Çelişkisi" if tr else "Dual-Channel\nSensor Conflict")
-    ax2.grid(axis="y", linestyle="--", alpha=0.4)
+    ax2.tick_params(axis="x", labelsize=8.3)
+    ax2.set_title(
+        "(b) Sensör Çelişki Tespiti" if tr else "(b) Sensor Conflict Detection",
+        fontsize=9.5, fontweight="bold", color="#0f172a",
+    )
 
     fig.tight_layout()
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, dpi=300)
-    plt.close(fig)
-    return output_path
-
-
-def plot_m2_llm_ablation(yzm5109_dir: Path, output_path: Path, lang: str = "tr") -> Path:
-    """M2 Qwen2.5-1.5B (Zero-Shot, Rubrik ve LoRA FP16/INT8/NF4) performans ve VRAM grafiği çizer."""
-    tr = lang.lower() == "tr"
-    specs = [
-        ("E1_zero_shot_fp16_summary.json", "E1\nZero-Shot\n(FP16)"),
-        ("E2_rubric_fp16_summary.json", "E2\nRubrik\n(FP16)" if tr else "E2\nRubric\n(FP16)"),
-        ("E3_lora_fp16_s42_summary.json", "E3\nLoRA\n(FP16)"),
-        ("E4_lora_int8_s42_summary.json", "E4\nLoRA\n(INT8)"),
-        ("E5_lora_nf4_s42_summary.json", "E5\nLoRA\n(NF4 4-bit)"),
-    ]
-    labels, f1s, escs, flicks, vrams = [], [], [], [], []
-    for fname, lbl in specs:
-        p = yzm5109_dir / fname
-        if not p.exists():
-            continue
-        d = _load_json(p)["splits"]["bdd100k_test"]
-        labels.append(lbl)
-        f1s.append(d["macro_f1"] * 100.0)
-        escs.append(d["contextual_escalation_acc_pct"])
-        flicks.append(d["anti_flicker_acc_pct"])
-        vrams.append(d["peak_vram_mb"])
-
-    x = np.arange(len(labels))
-    w = 0.25
-
-    fig, (ax1, ax2) = plt.subplots(
-        1, 2, figsize=(12.0, 4.8), dpi=300, gridspec_kw={"width_ratios": [2.7, 1.4]}
-    )
-    b1 = ax1.bar(x - w, f1s, w, label="Macro-F1 (%)", color="#2563eb")
-    b2 = ax1.bar(
-        x, escs, w,
-        label="Bağlamsal Yükseltme (%)" if tr else "Contextual Escalation (%)",
-        color="#7c3aed",
-    )
-    b3 = ax1.bar(x + w, flicks, w, label="Anti-Flicker (%)", color="#059669")
-    for bars in (b1, b2, b3):
-        for bar in bars:
-            h = bar.get_height()
-            ax1.annotate(
-                f"{h:.1f}",
-                (bar.get_x() + bar.get_width() / 2, h),
-                ha="center",
-                va="bottom",
-                fontsize=7.3,
-                xytext=(0, 2),
-                textcoords="offset points",
-            )
-    ax1.set_xticks(x)
-    ax1.set_xticklabels(labels)
-    ax1.set_ylim(0, 115)
-    ax1.set_ylabel("Başarı (%)" if tr else "Score (%)")
-    ax1.set_title(
-        "M2 Qwen2.5-1.5B (Türkçe): Zero-Shot / Rubrik vs. LoRA & Kuantizasyon"
-        if tr
-        else "M2 Qwen2.5-1.5B (Turkish): Zero-Shot / Rubric vs. LoRA & Quantization"
-    )
-    ax1.grid(axis="y", linestyle="--", alpha=0.4)
-    ax1.legend(loc="upper left", fontsize=8.3)
-
-    colors = ["#64748b", "#94a3b8", "#2563eb", "#0891b2", "#16a34a"][: len(x)]
-    bars_v = ax2.bar(x, vrams, width=0.52, color=colors)
-    ax2.axhline(
-        3072,
-        color="#dc2626",
-        linestyle="--",
-        linewidth=1.2,
-        label="RTX 3050 Hedefi (3 GB)" if tr else "RTX 3050 Budget (3 GB)",
-    )
-    for bar in bars_v:
-        h = bar.get_height()
-        ax2.annotate(
-            f"{h:.0f}",
-            (bar.get_x() + bar.get_width() / 2, h),
-            ha="center",
-            va="bottom",
-            fontsize=7.8,
-            xytext=(0, 2),
-            textcoords="offset points",
-        )
-    ax2.set_xticks(x)
-    ax2.set_xticklabels(labels, fontsize=8.0)
-    ax2.set_ylim(0, 4400)
-    ax2.set_ylabel("Colab Peak VRAM (MB)")
-    ax2.set_title("Tepe Bellek (Peak VRAM)" if tr else "Peak Memory (VRAM)")
-    ax2.grid(axis="y", linestyle="--", alpha=0.4)
-    ax2.legend(loc="upper right", fontsize=7.8)
-
-    fig.tight_layout()
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, dpi=300)
+    fig.savefig(output_path, dpi=300, facecolor="#ffffff")
     plt.close(fig)
     return output_path
 
@@ -591,48 +630,157 @@ def plot_demo_hud_showcase(
     output_path: Path,
     lang: str = "tr",
 ) -> Path | None:
-    """Kaydedilmiş gerçek araç kamerası HUD karelerinden 2x2 gösterim paneli oluşturur."""
+    """Kaydedilmiş saf M1 araç kamerası HUD çıktılarından (`frames.jsonl` + `frames/*.jpg`) 2x2 panel oluşturur."""
     tr = lang.lower() == "tr"
-    sf_frames = video_results_dir / "dashcam_moments_leading_up_to_the_fatal_shooting_of_oliv" / "frames"
-    nyc_frames = video_results_dir / "dashcam_nyc_front_camera_video_manhattan_new_york" / "frames"
-
-    candidates = [
-        (
-            sf_frames / "frame_000210.jpg",
-            "(a) Normal Sürüş → KEEP_ACTIVE (Yeşil)" if tr else "(a) Typical Driving → KEEP_ACTIVE (Green)",
-        ),
-        (
-            sf_frames / "frame_000216.jpg",
-            "(b) Orta Risk / Uyarı → CAUTION_HANDS_ON (Sarı)" if tr else "(b) Moderate Risk / Caution → CAUTION_HANDS_ON (Amber)",
-        ),
-        (
-            sf_frames / "frame_000234.jpg",
-            "(c) Yüksek Görsel Entropi (1.087 > 0.972) → HARD_DISENGAGE" if tr else "(c) High Visual Entropy (1.087 > 0.972) → HARD_DISENGAGE",
-        ),
-        (
-            nyc_frames / "frame_000180.jpg",
-            "(d) Yoğun Şehir Trafiği P(HIGH)=0.88 > 0.70 → HARD_DISENGAGE" if tr else "(d) Dense Urban Traffic P(HIGH)=0.88 > 0.70 → HARD_DISENGAGE",
-        ),
-    ]
-    if not all(p.exists() for p, _ in candidates):
+    if not video_results_dir.exists():
         return None
 
-    fig, axes = plt.subplots(2, 2, figsize=(13.0, 7.8), dpi=300)
+    pool: list[tuple[str, Path, dict[str, Any]]] = []
+    for sub in sorted(video_results_dir.iterdir()):
+        if not sub.is_dir():
+            continue
+        jpath = sub / "frames.jsonl"
+        fdir = sub / "frames"
+        if not jpath.exists() or not fdir.exists():
+            continue
+        for rec in _load_jsonl(jpath):
+            f_img = fdir / f"frame_{int(rec['frame_idx']):06d}.jpg"
+            # Tam 3-kare geçmişi oluşmuş kareleri tercih et
+            if f_img.exists() and len(rec.get("m1_output", {}).get("temporal_window", [])) >= 3:
+                pool.append((sub.name, f_img, rec))
+
+    if len(pool) < 4:
+        return None
+
+    used_keys: set[tuple[str, int]] = set()
+
+    def _pick_best(
+        predicate: Any,
+        score_fn: Any,
+    ) -> tuple[str, Path, dict[str, Any]] | None:
+        ranked = sorted(
+            (item for item in pool if predicate(item)),
+            key=score_fn,
+            reverse=True,
+        )
+        for slug, img_p, rec in ranked:
+            fidx = int(rec["frame_idx"])
+            # Aynı videodan birbirine yakın kare seçilmesini önle (>= 60 kare ~ 2.0 sn fark)
+            if any(s == slug and abs(fidx - u_idx) < 60 for s, u_idx in used_keys):
+                continue
+            used_keys.add((slug, fidx))
+            return (slug, img_p, rec)
+        return None
+
+    # (a) Düşük Risk: PASS + LOW + KEEP_ACTIVE
+    p_a = _pick_best(
+        lambda x: x[2]["m1_output"]["m1_gate_status"] == "PASS"
+        and x[2]["m1_output"]["risk_class"] == "LOW"
+        and x[2]["m2_output"]["steering_state"] == "KEEP_ACTIVE",
+        lambda x: float(x[2]["m1_output"]["risk_probs"]["LOW"]),
+    ) or _pick_best(
+        lambda x: x[2]["m1_output"]["m1_gate_status"] == "PASS",
+        lambda x: -float(x[2]["m1_output"]["risk_score"]),
+    )
+
+    # (b) Orta Risk / Uyarı: PASS + MEDIUM + CAUTION_HANDS_ON
+    p_b = _pick_best(
+        lambda x: x[2]["m1_output"]["m1_gate_status"] == "PASS"
+        and x[2]["m1_output"]["risk_class"] == "MEDIUM"
+        and x[2]["m2_output"]["steering_state"] == "CAUTION_HANDS_ON",
+        lambda x: float(x[2]["m1_output"]["risk_probs"]["MEDIUM"]),
+    ) or _pick_best(
+        lambda x: x[2]["m2_output"]["steering_state"] == "CAUTION_HANDS_ON",
+        lambda x: float(x[2]["m1_output"]["risk_probs"]["MEDIUM"]),
+    )
+
+    # (c) Yüksek Görsel Belirsizlik / Gece Kilidi: HARD_DISENGAGE + high_visual_entropy (tercihen night)
+    p_c = (
+        _pick_best(
+            lambda x: x[2]["m1_output"]["m1_gate_status"] == "HARD_DISENGAGE"
+            and "high_visual_entropy" in x[2]["m1_output"].get("m1_gate_reasons", [])
+            and x[2].get("sensor_context", {}).get("timeofday") == "night",
+            lambda x: float(x[2]["m1_output"]["visual_entropy"]),
+        )
+        or _pick_best(
+            lambda x: x[2]["m1_output"]["m1_gate_status"] == "HARD_DISENGAGE"
+            and "high_visual_entropy" in x[2]["m1_output"].get("m1_gate_reasons", []),
+            lambda x: float(x[2]["m1_output"]["visual_entropy"]),
+        )
+        or _pick_best(
+            lambda x: x[2]["m1_output"]["m1_gate_status"] == "HARD_DISENGAGE"
+            and x[2].get("sensor_context", {}).get("timeofday") == "night",
+            lambda x: float(x[2]["m1_output"]["risk_score"]),
+        )
+    )
+
+    # (d) Yoğun Şehir Trafiği Yüksek Risk Kilidi: HARD_DISENGAGE + high_risk_prob_exceeded (tercihen gündüz/NYC)
+    p_d = _pick_best(
+        lambda x: x[2]["m1_output"]["m1_gate_status"] == "HARD_DISENGAGE"
+        and "high_risk_prob_exceeded" in x[2]["m1_output"].get("m1_gate_reasons", [])
+        and x[2].get("sensor_context", {}).get("timeofday") == "daytime",
+        lambda x: float(x[2]["m1_output"]["risk_probs"]["HIGH"]),
+    ) or _pick_best(
+        lambda x: x[2]["m1_output"]["m1_gate_status"] == "HARD_DISENGAGE",
+        lambda x: float(x[2]["m1_output"]["risk_probs"]["HIGH"]),
+    )
+
+    picks = [p for p in (p_a, p_b, p_c, p_d) if p is not None]
+    while len(picks) < 4:
+        extra = _pick_best(lambda _: True, lambda x: float(x[2]["m1_output"]["risk_score"]))
+        if extra is None:
+            return None
+        picks.append(extra)
+
+    def _make_caption(idx_letter: str, rec: dict[str, Any]) -> str:
+        m1 = rec["m1_output"]
+        m2 = rec["m2_output"]
+        gate = m1["m1_gate_status"]
+        rcls = m1["risk_class"]
+        state = m2["steering_state"]
+        reasons = m1.get("m1_gate_reasons", [])
+        if gate == "HARD_DISENGAGE" and "high_visual_entropy" in reasons:
+            h_v = float(m1["visual_entropy"])
+            return (
+                f"({idx_letter}) Görsel Belirsizlik (H={h_v:.2f} > 0.972) → HARD_DISENGAGE"
+                if tr
+                else f"({idx_letter}) Visual Uncertainty (H={h_v:.2f} > 0.972) → HARD_DISENGAGE"
+            )
+        if gate == "HARD_DISENGAGE":
+            ph = float(m1["risk_probs"]["HIGH"])
+            return (
+                f"({idx_letter}) Yoğun Trafik Yüksek Risk (P(HIGH)={ph:.2f}) → HARD_DISENGAGE"
+                if tr
+                else f"({idx_letter}) Dense Traffic High Risk (P(HIGH)={ph:.2f}) → HARD_DISENGAGE"
+            )
+        sc = float(m1["risk_score"])
+        if rcls == "LOW":
+            return (
+                f"({idx_letter}) Düşük Risk (Skor={sc:.2f}) → PASS · {state}"
+                if tr
+                else f"({idx_letter}) Low Risk (Score={sc:.2f}) → PASS · {state}"
+            )
+        return (
+            f"({idx_letter}) Orta Risk (Skor={sc:.2f}) → PASS · {state}"
+            if tr
+            else f"({idx_letter}) Moderate Risk (Score={sc:.2f}) → PASS · {state}"
+        )
+
+    candidates = [
+        (item[1], _make_caption(ltr, item[2]))
+        for ltr, item in zip(("a", "b", "c", "d"), picks[:4], strict=True)
+    ]
+
+    fig, axes = plt.subplots(2, 2, figsize=(12.4, 7.4), dpi=300, facecolor="#ffffff")
     for ax, (img_p, cap) in zip(axes.flat, candidates, strict=True):
         img = np.asarray(Image.open(img_p).convert("RGB"))
         ax.imshow(img)
-        ax.set_title(cap, fontsize=9.2, fontweight="bold", pad=5)
+        ax.set_title(cap, fontsize=8.8, fontweight="bold", color="#0f172a", pad=5)
         ax.axis("off")
 
-    sup = (
-        "Lokal RTX 3050 (1.97 GB VRAM) Üzerinde Gerçek Araç Kamerası Videoları (Adım=3x) Canlı M1→M2 HUD Çıktıları"
-        if tr
-        else "Live M1→M2 HUD Outputs on Real Dashcam Footage (Stride=3x) Running on Local RTX 3050 (1.97 GB VRAM)"
-    )
-    fig.suptitle(sup, fontsize=11.5, fontweight="bold", y=0.99)
-    fig.tight_layout()
+    fig.subplots_adjust(wspace=0.03, hspace=0.11)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    fig.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="#ffffff")
     plt.close(fig)
     return output_path
 
@@ -640,11 +788,11 @@ def plot_demo_hud_showcase(
 def export_yzm5110_tables(
     m1_summary_path: Path,
     m1_outputs_dir: Path,
-    yzm5109_dir: Path,
     failure_cases_path: Path,
     tables_out_dir: Path,
+    rtx_profile_path: Path | None = None,
 ) -> list[Path]:
-    """Kaydedilmiş sonuç JSON/JSONL dosyalarından rapordaki tüm özet tabloları CSV olarak üretir."""
+    """Kaydedilmiş M1 sonuç JSON/JSONL dosyalarından rapordaki tüm özet tabloları CSV olarak üretir."""
     tables_out_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     m1_sum = _load_json(m1_summary_path)
@@ -670,7 +818,7 @@ def export_yzm5110_tables(
             ])
     written.append(t1_path)
 
-    # Tablo 2: M1 Sert Emniyet Kilidi Ablasyonu (Lock OFF vs Lock ON — kaydedilmiş M1Output JSONL)
+    # Tablo 2: M1 Sert Emniyet Kilidi Ablasyonu (Lock OFF vs Lock ON)
     t2_path = tables_out_dir / "table2_m1_safety_lock_ablation.csv"
     with t2_path.open("w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
@@ -724,38 +872,16 @@ def export_yzm5110_tables(
         w.writerow(["sensor_conflict_day_to_night_fog", sc["conflict_detection_rate_pct"], "", sc["conflicted_macro_f1"]])
     written.append(t3_path)
 
-    # Tablo 4: M2 LLM Ablasyonu ve Donanım Maliyetleri
-    t4_path = tables_out_dir / "table4_m2_ablation_and_resources.csv"
-    with t4_path.open("w", encoding="utf-8", newline="") as f:
-        w = csv.writer(f)
-        w.writerow([
-            "exp_name", "quantization", "bdd100k_macro_f1", "json_valid_pct",
-            "disengage_recall_pct", "false_green_on_disengage_pct",
-            "contextual_escalation_pct", "anti_flicker_pct",
-            "dawn_escalation_pct", "dawn_anti_flicker_pct",
-            "mean_latency_sec", "tokens_per_sec", "colab_peak_vram_mb",
-        ])
-        for fname in (
-            "E1_zero_shot_fp16_summary.json",
-            "E2_rubric_fp16_summary.json",
-            "E3_lora_fp16_s42_summary.json",
-            "E4_lora_int8_s42_summary.json",
-            "E5_lora_nf4_s42_summary.json",
-        ):
-            p = yzm5109_dir / fname
-            if not p.exists():
-                continue
-            d = _load_json(p)
-            b = d["splits"]["bdd100k_test"]
-            a = d["splits"]["adverse_test"]
-            w.writerow([
-                d["exp_name"], d["quantization"], b["macro_f1"], b["json_schema_validity_pct"],
-                b["disengage_recall_pct"], b["false_green_on_disengage_pct"],
-                b["contextual_escalation_acc_pct"], b["anti_flicker_acc_pct"],
-                a["contextual_escalation_acc_pct"], a["anti_flicker_acc_pct"],
-                b["mean_latency_sec"], b["mean_tokens_per_sec"], b["peak_vram_mb"],
-            ])
-    written.append(t4_path)
+    # Tablo 4: Lokal RTX 3050 M1 Kaynak ve Gecikme Profili
+    if rtx_profile_path is not None and rtx_profile_path.exists():
+        t4_path = tables_out_dir / "table4_m1_rtx3050_resources.csv"
+        prof = _load_json(rtx_profile_path)["models"]
+        with t4_path.open("w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["model", "params_millions", "checkpoint_mb", "warm_latency_mean_ms", "warm_latency_p95_ms", "peak_vram_mb"])
+            for m, d in prof.items():
+                w.writerow([m, d["params_millions"], d["checkpoint_mb"], d["warm_latency_mean_ms"], d["warm_latency_p95_ms"], d["peak_vram_mb"]])
+        written.append(t4_path)
 
     # Tablo 5: En Yüksek Güvenli 12 Hata Örneği
     if failure_cases_path.exists():

@@ -18,15 +18,19 @@ Kullanım Örnekleri:
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 from pathlib import Path
+import shutil
 
 from tqdm.auto import tqdm
 
 from r4driveguard.inference.pipeline import DriveGuardPipeline
 from r4driveguard.inference.video_runner import (
     VideoInferenceConfig,
+    auto_infer_video_timeofday,
     discover_videos,
+    find_best_video_segment,
     slugify_video_name,
     stream_video_and_export,
 )
@@ -75,6 +79,28 @@ def main() -> None:
         type=int,
         default=0,
         help="Video başına maksimum değerlendirilecek kare sayısı (0 = tüm video).",
+    )
+    parser.add_argument(
+        "--clip-duration-sec",
+        type=float,
+        default=10.0,
+        help="--auto-best-clip aktifken seçilecek kesitin saniye cinsinden süresi (varsayılan: 10.0).",
+    )
+    parser.add_argument(
+        "--auto-best-clip",
+        action="store_true",
+        help="Videoyu hızlıca tarayıp en hareketli ve durum geçişi dengeli kesiti otomatik seç.",
+    )
+    parser.add_argument(
+        "--auto-timeofday",
+        action="store_true",
+        help="Her videonun gökyüzü parlaklığından daytime / night sensör etiketini otomatik ata.",
+    )
+    parser.add_argument(
+        "--export-named-dir",
+        type=Path,
+        default=None,
+        help="Üretilen ayrı 10 sn MP4 dosyalarının temiz isimlerle kopyalanacağı klasör (ör. results/yzm5110).",
     )
     parser.add_argument(
         "--m2-mode",
@@ -158,17 +184,55 @@ def main() -> None:
     )
 
     all_summaries: list[dict] = []
-    for vid_path in videos:
+    for vid_idx, vid_path in enumerate(videos, start=1):
         slug = slugify_video_name(vid_path)
         run_dir = args.output_dir / slug
         pbar: tqdm | None = None
         summary: dict = {}
 
+        vid_cfg = cfg
+        eff_tod = (
+            auto_infer_video_timeofday(vid_path)
+            if (args.auto_timeofday or args.auto_best_clip)
+            else cfg.timeofday
+        )
+        vid_cfg = replace(vid_cfg, timeofday=eff_tod)
+
+        seg_info: dict | None = None
+        if args.auto_best_clip:
+            print(
+                f"\n[Kesit Tarama {vid_idx}/{len(videos)}] {vid_path.name} "
+                f"(algılanan sensör: {vid_cfg.weather}/{eff_tod}/{vid_cfg.scene})..."
+            )
+            seg_info = find_best_video_segment(
+                pipeline=pipeline,
+                video_path=vid_path,
+                frame_stride=vid_cfg.frame_stride,
+                clip_duration_sec=args.clip_duration_sec,
+                weather=vid_cfg.weather,
+                timeofday=eff_tod,
+                scene=vid_cfg.scene,
+            )
+            print(
+                f"  -> Seçilen {args.clip_duration_sec:.1f} sn kesit: "
+                f"t={seg_info['start_sec']:.2f}s .. {seg_info.get('end_sec', 0.0):.2f}s "
+                f"({seg_info['max_eval_frames']} örneklenen kare) | "
+                f"Risk={seg_info['risk_counts']} | Kapı={seg_info['gate_counts']}"
+            )
+            vid_cfg = replace(
+                vid_cfg,
+                start_sec=float(seg_info["start_sec"]),
+                max_eval_frames=int(seg_info["max_eval_frames"]),
+            )
+
+        if run_dir.exists() and (run_dir / "frames").exists():
+            shutil.rmtree(run_dir / "frames")
+
         for event in stream_video_and_export(
             pipeline=pipeline,
             video_path=vid_path,
             run_dir=run_dir,
-            config=cfg,
+            config=vid_cfg,
             overlay_fn=render_adas_hud,
             writer_factory=VideoOverlayWriter,
         ):
@@ -184,14 +248,34 @@ def main() -> None:
                     f=rec["frame_idx"],
                     risk=m1["risk_class"],
                     gate=m1["m1_gate_status"],
-                    m2=m2["steering_state"][:9],
-                    src=rec["m2_source"],
+                    state=m2["steering_state"][:9],
                 )
             elif event["event"] == "done":
                 summary = event["summary"]
 
         if pbar is not None:
             pbar.close()
+
+        if seg_info is not None:
+            summary["selected_segment"] = seg_info
+        summary["sensor_context"] = {
+            "weather": vid_cfg.weather,
+            "timeofday": vid_cfg.timeofday,
+            "scene": vid_cfg.scene,
+        }
+
+        if args.export_named_dir is not None and (run_dir / "annotated.mp4").exists():
+            args.export_named_dir.mkdir(parents=True, exist_ok=True)
+            short_tag = "nyc_daytime_10s" if "nyc" in slug else (
+                "sf_night_10s" if "francisco" in vid_path.name.lower() or "oliv" in slug else f"{slug[:24]}_10s"
+            )
+            named_mp4 = args.export_named_dir / f"demo_{short_tag}.mp4"
+            shutil.copy2(run_dir / "annotated.mp4", named_mp4)
+            summary["artifacts"]["named_video"] = str(named_mp4)
+
+        (run_dir / "summary.json").write_text(
+            json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
         all_summaries.append(summary)
         print(f"\n[TAMAMLANDI] {vid_path.name}")
         print(json.dumps(summary, indent=2, ensure_ascii=False))

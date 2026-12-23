@@ -2,6 +2,7 @@
 
 **Course:** YZM5110 — Multimodal Learning (Practical Project)  
 **Author:** Tayyip Enes Turhan (26587011)  
+**Repository:** `https://github.com/rag0nn/masters-ADAS2-5110-risk-backbone`  
 **Pinned Submission Tag:** `v1.0-yzm5110-submission`
 
 Modular research and practical Level-2 Steering Assist ADAS codebase combining:

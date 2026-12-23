@@ -212,8 +212,33 @@ def iter_video_predictions(
     if fps <= 0.0 or np.isnan(fps):
         fps = 30.0
 
-    reset_peak_vram()
+    # İlk karede cuDNN soğuk başlangıç gecikme sıçraması (ör. ~230 ms) oluşmaması için 2 karelik ısınma
+    dummy_rgb = np.full((224, 224, 3), 128, dtype=np.uint8)
+    for _ in range(2):
+        pipeline._run_m1_forward(dummy_rgb, ctx)
+
     start_frame = max(0, int(round(max(0.0, float(config.start_sec)) * fps)))
+    # Kesit videonun ortasından başlıyorsa (start_frame >= 2*stride), ilk karede t-2 ve t-1 kutularının
+    # gerçek geçmişle dolu olması için önceki 2 adımı tracker'a sessizce besle
+    if start_frame >= 2 * stride:
+        for pre_idx in (start_frame - 2 * stride, start_frame - stride):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, pre_idx)
+            ok_pre, pre_bgr = cap.read()
+            if ok_pre:
+                pre_rgb = cv2.cvtColor(pre_bgr, cv2.COLOR_BGR2RGB)
+                if config.camera_corruption != "none":
+                    pre_rgb = apply_camera_corruption(
+                        pre_rgb,
+                        corruption_type=config.camera_corruption,
+                        severity=int(config.corruption_severity),
+                        rng=np.random.default_rng(42 + pre_idx),
+                    )
+                pf_probs, _, _, _ = pipeline._run_m1_forward(pre_rgb, ctx)
+                p_cls: RiskClass = IDX_TO_RISK_CLASS[int(np.argmax(pf_probs))]  # type: ignore[assignment]
+                p_exp = float(0.5 * pf_probs[1] + 1.0 * pf_probs[2])
+                tracker.update(p_cls, p_exp)
+
+    reset_peak_vram()
     if start_frame > 0:
         cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
     frame_idx = start_frame
@@ -541,6 +566,218 @@ def stream_video_and_export(
     }
     summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     yield {"event": "done", "summary": summary}
+
+
+def auto_infer_video_timeofday(video_path: Path, num_probes: int = 12) -> str:
+    """Videonun farklı zaman dilimlerinden üst-yarı (gökyüzü/ortam) parlaklığını ölçerek `daytime`/`night` belirler."""
+    meta = read_video_metadata(video_path)
+    total = int(meta["total_frames"])
+    if total <= 0:
+        return "daytime"
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return "daytime"
+
+    upper_means: list[float] = []
+    lo = int(total * 0.10)
+    hi = max(lo + 1, int(total * 0.88))
+    probe_indices = np.linspace(lo, hi - 1, num=min(num_probes, max(1, hi - lo)), dtype=int)
+    try:
+        for idx in probe_indices:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
+            ok, bgr = cap.read()
+            if not ok:
+                continue
+            gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            h_half = max(1, gray.shape[0] // 2)
+            # Tamamen siyah jenerik karelerini (mean < 8) dışla
+            if float(gray.mean()) < 8.0:
+                continue
+            upper_means.append(float(gray[:h_half, :].mean()))
+    finally:
+        cap.release()
+
+    if not upper_means:
+        return "daytime"
+    median_upper = float(np.median(upper_means))
+    return "night" if median_upper < 68.0 else "daytime"
+
+
+def find_best_video_segment(
+    pipeline: DriveGuardPipeline,
+    video_path: Path,
+    frame_stride: int = 3,
+    clip_duration_sec: float = 10.0,
+    weather: str = "clear",
+    timeofday: str = "daytime",
+    scene: str = "city street",
+    avoid_tail_ratio: float = 0.08,
+) -> dict[str, Any]:
+    """Videoyu `frame_stride` ile hızlıca tarayıp en dinamik ve dengeli `clip_duration_sec` kesitini bulur.
+
+    Seçim Kriterleri:
+    - Siyah jenerik / bozuk kare veya donmuş kare (freeze-frame / park) içermemesi
+    - Aracın aktif hareket halinde olması (ardışık kareler arası optik değişim)
+    - `LOW / MEDIUM / HIGH` ve `PASS / HARD_DISENGAGE` durumlarının zengin dağılımı ve net geçişleri
+    """
+    meta = read_video_metadata(video_path)
+    fps = float(meta["fps"])
+    total_frames = int(meta["total_frames"])
+    stride = max(1, int(frame_stride))
+    win_evals = max(5, int(round(clip_duration_sec * fps / stride)))
+
+    ctx = SensorContext(weather=weather, timeofday=timeofday, scene=scene)
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise RuntimeError(f"Video açılamadı: {video_path}")
+
+    max_scan_frame = max(win_evals * stride, int(total_frames * (1.0 - max(0.0, avoid_tail_ratio))))
+    max_scan_frame = min(total_frames, max_scan_frame)
+
+    records: list[dict[str, Any]] = []
+    prev_small: np.ndarray | None = None
+    tracker = VideoTemporalTracker(
+        flicker_delta_threshold=float(
+            pipeline.m1_cfg.get("safety_lock", {}).get("flicker_delta_threshold", 0.35)
+        )
+    )
+
+    frame_idx = 0
+    try:
+        while frame_idx < max_scan_frame:
+            ok, bgr = cap.read()
+            if not ok:
+                break
+            if frame_idx % stride != 0:
+                frame_idx += 1
+                continue
+
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            small_gray = cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), (160, 90))
+            # Yol yüzeyi (alt-orta yamuk bölge) optik değişimi gerçek ileri sürüş hareketini ölçer
+            road_patch = small_gray[45:82, 32:128].astype(np.float32)
+            motion_mad = (
+                float(np.mean(np.abs(road_patch - prev_small)))
+                if prev_small is not None
+                else 0.0
+            )
+            prev_small = road_patch
+
+            f_probs, c_probs, a_probs, _ = pipeline._run_m1_forward(rgb, ctx)
+            pred_cls: RiskClass = IDX_TO_RISK_CLASS[int(np.argmax(f_probs))]  # type: ignore[assignment]
+            exp_risk = float(0.5 * f_probs[1] + 1.0 * f_probs[2])
+            win_t, r_delta, flk = tracker.update(pred_cls, exp_risk)
+            m1_out = pipeline.safety_lock.build_m1_output(
+                sample_id=f"scan_{frame_idx:06d}",
+                image_rgb=rgb,
+                fusion_probs=f_probs,
+                camera_only_probs=c_probs,
+                aux_only_probs=a_probs,
+                sensor_context=ctx,
+                temporal_window=win_t,
+                risk_delta=r_delta,
+                flicker_flag=flk,
+            )
+            records.append(
+                {
+                    "frame_idx": frame_idx,
+                    "timestamp_sec": round(frame_idx / max(fps, 1e-6), 2),
+                    "risk_class": m1_out.risk_class,
+                    "risk_score": m1_out.risk_score,
+                    "gate": m1_out.m1_gate_status,
+                    "quality": m1_out.image_quality.quality_flag,
+                    "mean_brightness": m1_out.image_quality.mean_brightness,
+                    "motion_mad": motion_mad,
+                }
+            )
+            frame_idx += 1
+    finally:
+        cap.release()
+
+    if len(records) <= win_evals:
+        return {
+            "start_sec": 0.0,
+            "duration_sec": round(len(records) * stride / max(fps, 1e-6), 2),
+            "max_eval_frames": len(records),
+            "timeofday": timeofday,
+            "window_score": 0.0,
+            "risk_counts": dict(Counter(r["risk_class"] for r in records)),
+            "gate_counts": dict(Counter(r["gate"] for r in records)),
+        }
+
+    best_score = -1e9
+    best_i = 0
+    for i in range(1, len(records) - win_evals + 1):
+        sub = records[i : i + win_evals]
+        # Siyah giriş/çıkış jeneriği (<9 luma), beyaz flaş geçiş kartı (>205 luma veya >85 sıçrama) elemesi
+        has_card_or_cut = any(
+            r["mean_brightness"] < 9.0
+            or r["mean_brightness"] > 205.0
+            or r["motion_mad"] > 85.0
+            for r in sub
+        )
+        if has_card_or_cut:
+            continue
+
+        frozen_ratio = sum(r["motion_mad"] < 1.3 for r in sub) / win_evals
+        if frozen_ratio > 0.22:
+            continue
+
+        corrupted_ratio = sum(r["quality"] != "OK" for r in sub) / win_evals
+        rc = Counter(r["risk_class"] for r in sub)
+        gc = Counter(r["gate"] for r in sub)
+
+        # Risk sınıfları Shannon çeşitlilik skoru (0 .. ln(3)=1.098)
+        probs_r = np.array([rc.get(k, 0) / win_evals for k in ("LOW", "MEDIUM", "HIGH")], dtype=np.float64)
+        probs_r = probs_r[probs_r > 0]
+        risk_entropy = float(-np.sum(probs_r * np.log(probs_r)))
+
+        # Refleks kapısı (PASS vs HARD_DISENGAGE) çeşitlilik skoru (0 .. ln(2)=0.693)
+        probs_g = np.array([gc.get(k, 0) / win_evals for k in ("PASS", "HARD_DISENGAGE")], dtype=np.float64)
+        probs_g = probs_g[probs_g > 0]
+        gate_entropy = float(-np.sum(probs_g * np.log(probs_g)))
+
+        distinct_classes = len(rc)
+        transitions = sum(
+            1 for a, b in zip(sub[:-1], sub[1:], strict=True)
+            if (a["risk_class"] != b["risk_class"] or a["gate"] != b["gate"])
+        )
+        trans_bonus = min(transitions, 18) * 0.06 - max(0, transitions - 24) * 0.05
+
+        mean_motion = float(np.mean([r["motion_mad"] for r in sub]))
+        # Park halinde (düşük yol hareketi < 4.0) olan pencereleri cezalandır, aktif sürüşü ödüllendir
+        motion_bonus = min(mean_motion / 11.0, 1.25) * 1.35 - (1.5 if mean_motion < 3.8 else 0.0)
+
+        score_std = float(np.std([r["risk_score"] for r in sub]))
+
+        total_score = (
+            2.6 * risk_entropy
+            + 1.9 * gate_entropy
+            + 0.75 * distinct_classes
+            + trans_bonus
+            + motion_bonus
+            + 1.4 * score_std
+            - 1.6 * corrupted_ratio
+            - 2.2 * frozen_ratio
+        )
+        if total_score > best_score:
+            best_score = total_score
+            best_i = i
+
+    chosen = records[best_i : best_i + win_evals]
+    start_sec = round(chosen[0]["frame_idx"] / max(fps, 1e-6), 2)
+    return {
+        "start_sec": start_sec,
+        "end_sec": round(chosen[-1]["frame_idx"] / max(fps, 1e-6), 2),
+        "duration_sec": clip_duration_sec,
+        "max_eval_frames": win_evals,
+        "timeofday": timeofday,
+        "window_score": round(float(best_score), 3),
+        "risk_counts": dict(Counter(r["risk_class"] for r in chosen)),
+        "gate_counts": dict(Counter(r["gate"] for r in chosen)),
+        "mean_motion_mad": round(float(np.mean([r["motion_mad"] for r in chosen])), 2),
+    }
 
 
 def run_video_to_disk(
